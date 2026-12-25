@@ -68,4 +68,12 @@ func (b *Backend) InstallSet(_ context.Context, set chat.StickerSet, add bool) e
 }
 
 func (b *Backend) KeepSticker(context.Context, chat.File, bool) error { return nil }
-func (b *Backend) KeepGIF(context.Context, chat.File, bool) error     { return nil }
+func (b *Backend) KeepGIF(_ context.Context, f chat.File, keep bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.gifs = slices.DeleteFunc(b.savedGIFs(), func(g chat.File) bool { return g.Key == f.Key })
+	if keep {
+		b.gifs = slices.Insert(b.gifs, 0, f)
+	}
+	return nil
+}

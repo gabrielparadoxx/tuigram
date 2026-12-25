@@ -9,7 +9,8 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// The colors come from the terminal, so the app follows its theme. Numbers are
+// The colors come from the terminal, so the app follows its theme, except for the
+// accent, which people choose in the settings (accent.go). Numbers are
 // the terminal's own palette; shades in between are mixed from its background
 // and text color once it has told us those.
 var (
@@ -28,8 +29,12 @@ var (
 	sText, sSubtext, sDim, sLine, sAccent, sGreen, sYellow, sRed, sHeading lipgloss.Style
 )
 
-// palette is what the terminal told us, nil where it didn't.
-type palette struct{ bg, fg, cursor color.Color }
+// palette is what the terminal told us, nil where it didn't, and the accent from
+// the settings.
+type palette struct {
+	bg, fg, cursor color.Color
+	accent         string
+}
 
 func init() { palette{}.apply() }
 
@@ -44,11 +49,7 @@ func (p palette) apply() {
 		cRow = mix(p.bg, p.fg, 0.16)
 		cRowSoft = mix(p.bg, p.fg, 0.07)
 	}
-	// Themes usually give the cursor their accent color. A gray one isn't.
-	cAccent = lipgloss.Color("5")
-	if p.cursor != nil && colorful(p.cursor) {
-		cAccent = p.cursor
-	}
+	cAccent = p.accentColor()
 	sText, sSubtext, sDim, sLine = fg(cText), fg(cSubtext), fg(cDim), fg(cLine)
 	sAccent, sGreen, sYellow, sRed = fg(cAccent), fg(cGreen), fg(cYellow), fg(cRed)
 	sHeading = fg(cDim).Bold(true)
@@ -84,6 +85,7 @@ func (m *Model) applyTheme() {
 	for _, s := range []*textarea.StyleState{&st.Focused, &st.Blurred} {
 		s.Base, s.CursorLine = sText, sText
 		s.Text, s.Placeholder, s.EndOfBuffer = sText, sDim, sDim
+		s.Selection = sText.Reverse(true)
 	}
 	st.Cursor.Color = cAccent
 	m.composer.SetStyles(st)

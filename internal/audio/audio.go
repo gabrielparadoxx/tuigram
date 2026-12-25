@@ -157,6 +157,7 @@ func watch(ctx context.Context, title string, args ...string) error {
 	return nil
 }
 
+// Stop ends the player and waits until it's gone.
 func (p *Playback) Stop() {
 	p.cmd.Process.Kill()
 	<-p.done
@@ -165,6 +166,7 @@ func (p *Playback) Stop() {
 	}
 }
 
+// Done reports whether the player has ended.
 func (p *Playback) Done() bool {
 	select {
 	case <-p.done:
@@ -177,8 +179,10 @@ func (p *Playback) Done() bool {
 // Failed reports whether playing ended because of a problem.
 func (p *Playback) Failed() bool { return p.Done() && !p.cmd.ProcessState.Success() }
 
+// Toggle pauses, or goes on.
 func (p *Playback) Toggle() error { _, err := p.command("cycle", "pause"); return err }
 
+// Seek moves by some seconds, back if negative.
 func (p *Playback) Seek(seconds int) error {
 	_, err := p.command("seek", seconds, "relative")
 	return err
@@ -204,6 +208,7 @@ func (p *Playback) Apply() error {
 	return errors.Join(err, err2)
 }
 
+// State asks the player where it is.
 func (p *Playback) State() (s State, err error) {
 	get := func(name string, to any) {
 		if raw, e := p.command("get_property", name); e == nil {
@@ -303,6 +308,7 @@ func (r *Recording) Finish() (int, error) {
 	return max(1, int(length.Seconds()+0.5)), nil
 }
 
+// Cancel stops recording and deletes the file.
 func (r *Recording) Cancel() {
 	r.cmd.Process.Kill()
 	os.Remove(r.Path)

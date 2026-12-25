@@ -18,6 +18,7 @@ import (
 	"golang.org/x/image/draw"
 
 	"tuigram/internal/chat"
+	"tuigram/internal/lang"
 )
 
 // How much notifications say.
@@ -72,25 +73,44 @@ type Note struct {
 	Topic    int
 	Group    bool
 	CanReply bool
-	Title    string
-	Body     string
-	Photo    image.Image // may be nil
+	// Secret ones say nothing about who or what, and only open the chat.
+	Secret bool
+	Title  string
+	Body   string
+	Photo  image.Image // may be nil
 }
 
 // For describes a message. It returns false if nobody has to know about it.
 func For(c *chat.Chat, msg chat.Message, how string, since time.Time) (Note, bool) {
-	if c == nil || c.Muted || c.Outside || msg.Out || msg.Service || how == Off || msg.Date.Before(since) {
+	asked := c != nil && c.Secret != nil && c.Secret.State == chat.SecretAsked
+	if c == nil || c.Muted || c.Outside || msg.Out || msg.Service && !asked || how == Off || msg.Date.Before(since) {
 		return Note{}, false
+	}
+	if c.Secret != nil {
+		n := Note{Chat: c.ID, Msg: msg.ID, Secret: true, Title: "tuigram", Body: lang.T("New secret message")}
+		if asked {
+			n.Body = lang.T("Someone wants to start a secret chat")
+		}
+		return n, true
 	}
 	n := Note{Chat: c.ID, Msg: msg.ID, Topic: msg.Topic, Group: c.Kind == chat.Group, CanReply: c.CanSend, Title: c.Name, Body: msg.Summary()}
 	if n.Group && msg.Sender != "" {
 		n.Body = msg.Sender + ": " + n.Body
 	}
 	if how == Private {
-		n.Body = "New message"
+		n.Body = lang.T("New message")
 	}
 	n.Body = ansi.Truncate(n.Body, 300, "…")
 	return n, true
+}
+
+// Calling describes a call, as the title and text of a notification.
+func Calling(c chat.Call, how string) (title, body string) {
+	body = lang.T("Answer on your phone")
+	if c.From.Phone != "" && how != Private {
+		body = c.From.Phone + " · " + body
+	}
+	return lang.F("%s is calling", c.From.Name), body
 }
 
 type entry struct {
@@ -222,12 +242,14 @@ func (d *Desktop) send(old uint32, n Note) (id uint32, err error) {
 	hints := map[string]dbus.Variant{"category": dbus.MakeVariant("im.received")}
 	actions := []string{}
 	if n.Chat != 0 && slices.Contains(can, "actions") {
-		actions = append(actions, "default", "Open")
+		actions = append(actions, "default", lang.T("Open"))
 		if n.CanReply && slices.Contains(can, "inline-reply") {
-			actions = append(actions, "inline-reply", "Reply")
-			hints["x-kde-reply-placeholder-text"] = dbus.MakeVariant("Reply to " + n.Title + "…")
+			actions = append(actions, "inline-reply", lang.T("Reply"))
+			hints["x-kde-reply-placeholder-text"] = dbus.MakeVariant(lang.F("Reply to %s…", n.Title))
 		}
-		actions = append(actions, "read", "Mark as read")
+		if !n.Secret {
+			actions = append(actions, "read", lang.T("Mark as read"))
+		}
 	}
 	if n.Photo != nil {
 		hints["image-data"] = dbus.MakeVariant(pixels(n.Photo))

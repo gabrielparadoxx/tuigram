@@ -65,6 +65,8 @@ func formatted(s string, raw []tg.MessageEntityClass) (string, []chat.Entity) {
 			e.Style, e.User = chat.Mention, x.UserID
 		case *tg.MessageEntityHashtag, *tg.MessageEntityCashtag, *tg.MessageEntityBotCommand:
 			e.Style = chat.Tag
+		case *tg.MessageEntityCustomEmoji:
+			e.Style, e.User = chat.Custom, x.DocumentID
 		default:
 			continue
 		}
@@ -102,6 +104,8 @@ func (c *Client) entities(text string, ents []chat.Entity) []tg.MessageEntityCla
 			out = append(out, &tg.MessageEntityBlockquote{Offset: at, Length: n})
 		case chat.Link:
 			out = append(out, &tg.MessageEntityTextURL{Offset: at, Length: n, URL: e.URL})
+		case chat.Custom:
+			out = append(out, &tg.MessageEntityCustomEmoji{Offset: at, Length: n, DocumentID: e.User})
 		case chat.Mention:
 			if e.User == 0 {
 				continue

@@ -17,12 +17,49 @@ var forum = chat.ChannelID(20)
 // outside is a public channel we aren't in.
 var outside = chat.Chat{ID: chat.ChannelID(30), Name: "Addis Tech News", Kind: chat.Channel, Outside: true}
 
+// discussion has the comments on Go Weekly.
+var discussion = chat.Chat{ID: chat.ChannelID(31), Name: "Go Weekly Chat", Kind: chat.Group, CanSend: true}
+
 var demoTopics = []chat.Topic{{ID: 1, Name: "General"}, {ID: 900, Name: "Releases", Unread: 2}, {ID: 901, Name: "Off-topic"}, {ID: 902, Name: "Old rules", Closed: true}}
 
 func formatted(s string) chat.Message {
 	m := chat.Message{}
 	m.Text, m.Entities = chat.ParseMarkdown(s)
 	return m
+}
+
+// linkPosts have previews of links: an article with a large picture, a
+// project with a small one, a video, and a page without a picture.
+func linkPosts() []chat.Message {
+	web := func(text string, w chat.WebPage) chat.Message {
+		m := formatted(text)
+		w.ID = int64(len(w.URL))
+		if w.Photo != nil {
+			w.Photo.Kind, w.Photo.HasPreview, w.Photo.Name = chat.Photo, true, w.Photo.Key+".jpg"
+		}
+		m.Web = &w
+		return m
+	}
+	return []chat.Message{
+		web("Xorg-Server 26.1.0 released\nhttps://lists.x.org/archives/xorg/2026-December/061234.html", chat.WebPage{
+			URL: "https://lists.x.org/archives/xorg/2026-December/061234.html", Site: "lists.x.org",
+			Title: "[ANNOUNCE] xorg-server 26.1.0",
+			Text:  "This release brings fixes for input handling on setups with several monitors, a faster path for presenting windows, and several security issues reported since the last version. Thanks to everyone who tested the release candidates over the past weeks.",
+			Photo: &chat.File{Key: "web1", W: 1200, H: 630}, Large: true}),
+		web("A Telegram client for the terminal\nhttps://github.com/gabrielparadoxx/tuigram", chat.WebPage{
+			URL: "https://github.com/gabrielparadoxx/tuigram", Site: "GitHub",
+			Title: "gabrielparadoxx/tuigram",
+			Text:  "A Telegram client for the terminal, written in Go. Contribute to tuigram by creating an account on GitHub.",
+			Photo: &chat.File{Key: "web2", W: 600, H: 600}}),
+		web("How terminals draw pictures\nhttps://www.youtube.com/watch?v=dQw4w9WgXcQ", chat.WebPage{
+			URL: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", Site: "YouTube", Duration: 754,
+			Title: "How terminals draw pictures: sixel, kitty and the rest",
+			Text:  "A tour of the ways a terminal can show images, and what each one costs.",
+			Photo: &chat.File{Key: "web3", W: 1280, H: 720}, Large: true}),
+		web("Ask HN: What are you reading this month?\nhttps://news.ycombinator.com/item?id=42", chat.WebPage{
+			URL: "https://news.ycombinator.com/item?id=42", Site: "news.ycombinator.com",
+			Title: "Ask HN: What are you reading this month?"}),
+	}
 }
 
 func demoPoll() *chat.Poll {
@@ -49,7 +86,7 @@ func (b *Backend) Chat(_ context.Context, id int64) (chat.Chat, error) {
 	if i := b.index(id); i >= 0 {
 		return b.chats[i], nil
 	}
-	for _, c := range b.strangersList() {
+	for _, c := range append(b.strangersList(), discussion) {
 		if c.ID == id {
 			return c, nil
 		}
@@ -60,7 +97,7 @@ func (b *Backend) Chat(_ context.Context, id int64) (chat.Chat, error) {
 func (b *Backend) strangersList() []chat.Chat {
 	out := []chat.Chat{outside}
 	for _, p := range []string{"Selam", "Yonatan", "Ruth"} {
-		out = append(out, chat.Chat{ID: int64(400 + len(out)), Name: p, CanSend: true})
+		out = append(out, chat.Chat{ID: int64(400 + len(out)), Name: p, Username: strings.ToLower(p), PhotoID: 1, CanSend: true})
 	}
 	return out
 }
@@ -70,7 +107,7 @@ func (b *Backend) FindChats(_ context.Context, q string) ([]chat.Chat, error) {
 	defer b.mu.Unlock()
 	var out []chat.Chat
 	for _, c := range append(slices.Clone(b.chats), b.strangersList()...) {
-		if strings.Contains(strings.ToLower(c.Name), strings.ToLower(q)) && !slices.ContainsFunc(out, func(x chat.Chat) bool { return x.ID == c.ID }) {
+		if strings.Contains(strings.ToLower(c.Name), strings.ToLower(strings.TrimPrefix(q, "@"))) && !slices.ContainsFunc(out, func(x chat.Chat) bool { return x.ID == c.ID }) {
 			out = append(out, c)
 		}
 	}
@@ -179,8 +216,17 @@ func (b *Backend) Search(_ context.Context, id int64, topic int, query string, b
 // put stores a message, or schedules it.
 func (b *Backend) put(to chat.Target, m chat.Message) chat.Message {
 	m.ChatID, m.ReplyTo, m.Topic, m.Out, m.Sender, m.SenderID = to.Chat, to.ReplyTo, to.Topic, true, "You", 1
+	if to.Quote != nil {
+		m.Quoted = chat.CleanLine(to.Quote.Text)
+	}
 	if to.Chat == forum && m.Topic == 0 {
 		m.Topic = 1
+	}
+	if to.Chat == discussion.ID {
+		m.Thread, m.Topic = to.Topic, 0
+		if m.ReplyTo == 0 {
+			m.ReplyTo = to.Topic
+		}
 	}
 	if to.At.IsZero() {
 		return b.add(m)
@@ -301,7 +347,7 @@ func (b *Backend) Scheduled(_ context.Context, id int64) ([]chat.Message, error)
 	return slices.Clone(b.later[id]), nil
 }
 
-func (b *Backend) SendScheduled(_ context.Context, id int64, ids []int) error {
+func (b *Backend) SendScheduled(ctx context.Context, id int64, ids []int) error {
 	b.mu.Lock()
 	var now []chat.Message
 	for _, m := range b.later[id] {
@@ -313,7 +359,7 @@ func (b *Backend) SendScheduled(_ context.Context, id int64, ids []int) error {
 	for _, m := range now {
 		b.events <- chat.NewMessage{Message: b.add(m)}
 	}
-	return b.DeleteScheduled(nil, id, ids)
+	return b.DeleteScheduled(ctx, id, ids)
 }
 
 func (b *Backend) DeleteScheduled(_ context.Context, id int64, ids []int) error {

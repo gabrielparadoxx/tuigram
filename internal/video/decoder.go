@@ -119,4 +119,34 @@ func (d *Decoder) Take(pos float64) *image.RGBA {
 // Ended reports whether all pictures were taken.
 func (d *Decoder) Ended() bool { return d.ended }
 
+// Stop ends decoding.
 func (d *Decoder) Stop() { d.cancel() }
+
+// First returns the first picture of a video, w by h pixels.
+func First(ctx context.Context, src Source, w, h int) (*image.RGBA, error) {
+	in, err := src.input()
+	if err != nil {
+		return nil, err
+	}
+	if w < 1 || h < 1 || w*h > 4<<20 {
+		return nil, errors.New("wrong size")
+	}
+	args := append([]string{"-v", "error", "-nostdin", "-threads", "1"}, in...)
+	args = append(args, "-map", "0:v:0", "-an", "-sn", "-frames:v", "1", "-vf", fmt.Sprintf("scale=%d:%d:flags=lanczos", w, h),
+		"-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1")
+	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	cmd.Env = direct()
+	out, err := cmd.Output()
+	if errors.Is(err, exec.ErrNotFound) {
+		return nil, errors.New("ffmpeg isn't installed")
+	}
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	if len(out) < len(img.Pix) {
+		if err == nil {
+			err = errors.New("ffmpeg found no picture")
+		}
+		return nil, err
+	}
+	copy(img.Pix, out)
+	return img, nil
+}

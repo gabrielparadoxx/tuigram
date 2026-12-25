@@ -18,14 +18,18 @@ func TestSettingsSurvive(t *testing.T) {
 	if err != nil || isNew || c.CacheMB != nil {
 		t.Fatal(c.CacheMB, isNew, err)
 	}
-	off := 0
-	c.SaveTo, c.CacheMB = "/some/where", &off
+	off, some := 0, 64
+	c.SaveTo, c.CacheMB, c.MemoryMB, c.Accent, c.Language = "/some/where", &off, &some, "#89b4fa", "fr"
+	c.Proxy, c.Keys, c.SyncDrafts = "socks5://localhost:9050", map[string]string{"ctrl+k": "ctrl+p"}, new(bool)
 	if err := saveConfig(link, c); err != nil {
 		t.Fatal(err)
 	}
 	got, _, err := loadConfig(t.Context(), link, in)
-	if err != nil || got.APIID != 5 || got.APIHash != "x" || got.SaveTo != "/some/where" || got.CacheMB == nil || *got.CacheMB != 0 {
+	if err != nil || got.APIID != 5 || got.APIHash != "x" || got.SaveTo != "/some/where" || got.Accent != "#89b4fa" || got.Language != "fr" || got.CacheMB == nil || *got.CacheMB != 0 || got.MemoryMB == nil || *got.MemoryMB != 64 {
 		t.Errorf("%+v %v", got, err)
+	}
+	if got.Proxy != c.Proxy || got.Keys["ctrl+k"] != "ctrl+p" || got.SyncDrafts == nil || *got.SyncDrafts {
+		t.Errorf("%+v", got)
 	}
 	if info, _ := os.Lstat(link); info.Mode()&os.ModeSymlink == 0 {
 		t.Error("replaced the link")

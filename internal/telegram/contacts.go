@@ -9,6 +9,8 @@ import (
 	"github.com/gotd/td/tgerr"
 
 	"tuigram/internal/chat"
+	"tuigram/internal/lang"
+	"tuigram/internal/secret"
 )
 
 // Shared media.
@@ -23,6 +25,7 @@ var sharedFilters = map[chat.SharedKind]tg.MessagesFilterClass{
 	chat.GIFs:   &tg.InputMessagesFilterGif{},
 }
 
+// SharedCounts returns how much of each kind was shared in a chat.
 func (c *Client) SharedCounts(ctx context.Context, id int64) (map[chat.SharedKind]int, error) {
 	in, err := c.input(id)
 	if err != nil {
@@ -58,6 +61,7 @@ func (c *Client) SharedCounts(ctx context.Context, id int64) (map[chat.SharedKin
 	return out, nil
 }
 
+// Shared returns messages of a kind older than before, newest first.
 func (c *Client) Shared(ctx context.Context, id int64, kind chat.SharedKind, before, limit int) ([]chat.Message, error) {
 	in, err := c.input(id)
 	if err != nil {
@@ -113,6 +117,7 @@ func linkIn(m *tg.Message) string {
 	return ""
 }
 
+// CommonChats returns the groups we share with someone.
 func (c *Client) CommonChats(ctx context.Context, id int64) ([]chat.Chat, error) {
 	user, err := c.inputUser(id)
 	if err != nil {
@@ -140,6 +145,7 @@ func (c *Client) CommonChats(ctx context.Context, id int64) ([]chat.Chat, error)
 
 // Contacts.
 
+// SetContact adds or renames a contact.
 func (c *Client) SetContact(ctx context.Context, id int64, first, last string) error {
 	user, err := c.inputUser(id)
 	if err != nil {
@@ -150,6 +156,7 @@ func (c *Client) SetContact(ctx context.Context, id int64, first, last string) e
 	return friendly(err)
 }
 
+// DeleteContact removes someone from our contacts.
 func (c *Client) DeleteContact(ctx context.Context, id int64) error {
 	user, err := c.inputUser(id)
 	if err != nil {
@@ -167,6 +174,7 @@ func (c *Client) learn(res tg.UpdatesClass) {
 	}
 }
 
+// SetBlocked blocks someone, or unblocks them.
 func (c *Client) SetBlocked(ctx context.Context, id int64, blocked bool) error {
 	in, err := c.input(id)
 	if err != nil {
@@ -180,6 +188,7 @@ func (c *Client) SetBlocked(ctx context.Context, id int64, blocked bool) error {
 	return friendly(err)
 }
 
+// ShareContact sends the contact id to the chat to.
 func (c *Client) ShareContact(ctx context.Context, id, to int64) (chat.Message, error) {
 	in, err := c.input(to)
 	if err != nil {
@@ -206,7 +215,7 @@ func (c *Client) ShareContact(ctx context.Context, id, to int64) (chat.Message, 
 	if err != nil {
 		return chat.Message{}, friendly(err)
 	}
-	return c.sent(sent, chat.Message{ChatID: to, SenderID: c.selfID, Sender: "You", Media: "contact", Date: time.Now(), Out: true})
+	return c.sent(sent, chat.Message{ChatID: to, SenderID: c.selfID, Sender: lang.T("You"), Media: lang.T("contact"), Date: time.Now(), Out: true})
 }
 
 // Clearing and leaving chats.
@@ -224,7 +233,11 @@ func (c *Client) deleteHistory(ctx context.Context, in tg.InputPeerClass, keepCh
 	}
 }
 
+// ClearHistory removes all messages but keeps the chat.
 func (c *Client) ClearHistory(ctx context.Context, id int64, everyone bool) error {
+	if chat.IsSecret(id) {
+		return c.secret.with(ctx, id, func(x *secret.Chat) (secret.News, error) { return x.Clear(everyone), nil })
+	}
 	in, err := c.input(id)
 	if err != nil {
 		return err
@@ -246,6 +259,7 @@ func (c *Client) ClearHistory(ctx context.Context, id int64, everyone bool) erro
 	return friendly(err)
 }
 
+// Leave leaves a group or channel.
 func (c *Client) Leave(ctx context.Context, id int64) error {
 	in, err := c.input(id)
 	if err != nil {
@@ -264,7 +278,11 @@ func (c *Client) Leave(ctx context.Context, id int64) error {
 	return friendly(err)
 }
 
+// DeleteChat removes the chat too, after leaving it if it's a group.
 func (c *Client) DeleteChat(ctx context.Context, id int64, everyone bool) error {
+	if chat.IsSecret(id) {
+		return c.secret.delete(ctx, id, everyone)
+	}
 	in, err := c.input(id)
 	if err != nil {
 		return err

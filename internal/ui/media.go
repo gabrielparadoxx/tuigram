@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +27,7 @@ const transferTimeout = 30 * time.Minute
 
 type (
 	profileView struct {
+		back   *menu // where it was opened, or nil
 		counts map[chat.SharedKind]int
 		photos []chat.Message // the current one first
 		photo  int            // the one in view
@@ -61,10 +63,13 @@ type (
 		msgID  int
 		chatID int64
 		name   string
-		sound  player // nil while loading
-		movie  *movie // nil for sounds
-		speed  float64
-		state  audio.State
+		kind   chat.FileKind
+		// list is where it was started from, for the next and previous ones.
+		list  func() []chat.Message
+		sound player // nil while loading
+		movie *movie // nil for sounds
+		speed float64
+		state audio.State
 		// changes counts what we did to it, to ignore older answers.
 		changes int
 	}
@@ -90,6 +95,7 @@ type (
 		topic   int
 		chatID  int64
 		replyTo int
+		quote   *chat.Excerpt
 		rec     *audio.Recording
 	}
 	recordTickMsg struct{ rec *recording }
@@ -121,14 +127,22 @@ type (
 // exit.
 func (m *Model) temp(name string) (string, error) {
 	if m.tempDir == "" {
-		dir, err := os.MkdirTemp("", "tuigram-")
+		parent := m.opts.TempDir
+		if len(parent) > 60 {
+			parent = "" // sockets go there too, and their names can't be long
+		}
+		dir, err := os.MkdirTemp(parent, "tuigram-")
 		if err != nil {
 			return "", err
 		}
 		m.tempDir = dir
 	}
+	return m.tempIn(m.tempDir, name), nil
+}
+
+func (m *Model) tempIn(dir, name string) string {
 	m.tempCount++
-	return filepath.Join(m.tempDir, fmt.Sprintf("%d-%s", m.tempCount, name)), nil
+	return filepath.Join(dir, fmt.Sprintf("%d-%s", m.tempCount, name))
 }
 
 func (m *Model) cleanup() {
@@ -144,6 +158,9 @@ func (m *Model) cleanup() {
 	if m.tempDir != "" {
 		os.RemoveAll(m.tempDir)
 	}
+	if m.privateDir != "" {
+		os.RemoveAll(m.privateDir)
+	}
 }
 
 // Profiles.
@@ -154,6 +171,9 @@ type countsMsg struct {
 }
 
 func (m *Model) openProfile(id int64) tea.Cmd {
+	if c := m.chat(id); c != nil && c.Secret != nil {
+		return m.secretMenu(c)
+	}
 	if id == 0 {
 		return nil
 	}
@@ -164,6 +184,7 @@ func (m *Model) openProfile(id int64) tea.Cmd {
 	if old := m.profile; old != nil && old.id == id { // shown anew after a change
 		v.data, v.counts, v.cursor, v.top = old.data, old.counts, old.cursor, old.top
 		v.lastCursor, v.lastHeight = old.lastCursor, old.lastHeight
+		v.back = old.back
 	}
 	m.profile = v
 	return tea.Batch(m.loadPhotos(v), func() tea.Msg {
@@ -189,6 +210,16 @@ func (m *Model) gotProfile(msg profileMsg) {
 	}
 }
 
+func (p *profileView) leave() string {
+	if p.back != nil {
+		return tr("back")
+	}
+	return tr("close")
+}
+
+// closeProfile goes back to the menu it was opened from, if any.
+func (m *Model) closeProfile() { m.menu, m.profile = m.profile.back, nil }
+
 func (m *Model) keyProfile(k tea.KeyPressMsg) tea.Cmd {
 	p, items := m.profile, m.profileItems()
 	switch k.String() {
@@ -196,12 +227,12 @@ func (m *Model) keyProfile(k tea.KeyPressMsg) tea.Cmd {
 		if len(p.photos) > 1 {
 			m.flip(map[string]int{"left": -1, "right": 1}[k.String()])
 		} else if k.String() == "left" {
-			m.profile = nil
+			m.closeProfile()
 		}
 	case "o":
 		return m.enlargePhoto()
 	case "esc", "q", "p", "h":
-		m.profile = nil
+		m.closeProfile()
 	case "u":
 		return m.openProfileMembers()
 	case "j", "down":
@@ -249,25 +280,25 @@ func (m *Model) profilePane(width, height int) []string {
 		rows = append(rows, sAccent.Bold(true).Render(d.Name))
 	}
 	switch {
-	case d.Status == "online":
-		rows = append(rows, sGreen.Render("● online"))
+	case d.Status == tr("online"):
+		rows = append(rows, sGreen.Render(tr("● online")))
 	case d.Status != "":
 		rows = append(rows, sDim.Render(d.Status))
 	case d.Kind != chat.User:
-		rows = append(rows, sDim.Render(map[chat.Kind]string{chat.Bot: "bot", chat.Group: "group", chat.Channel: "channel"}[d.Kind]))
+		rows = append(rows, sDim.Render(map[chat.Kind]string{chat.Bot: tr("bot"), chat.Group: tr("group"), chat.Channel: tr("channel")}[d.Kind]))
 	}
 	rows = append(rows, "")
 	if d.Username != "" {
-		add("username", "@"+d.Username)
+		add(tr("username"), "@"+d.Username)
 	}
-	add("phone", d.Phone)
-	add("birthday", d.Birthday)
+	add(tr("phone"), d.Phone)
+	add(tr("birthday"), d.Birthday)
 	if d.Members > 0 {
 		members := fmt.Sprint(d.Members)
 		if d.Online > 0 {
-			members += fmt.Sprintf(", %d online", d.Online)
+			members += trf(", %d online", d.Online)
 		}
-		add("members", members)
+		add(tr("members"), members)
 	}
 
 	left, photoRows := 0, 0
@@ -284,9 +315,9 @@ func (m *Model) profilePane(width, height int) []string {
 	}
 	switch {
 	case p.loading:
-		rows = append(rows, "", sDim.Render("loading…"))
+		rows = append(rows, "", sDim.Render(tr("loading…")))
 	case p.err != nil:
-		rows = append(rows, "", sRed.Render(cut(chat.CleanLine(p.err.Error()), textWidth)))
+		rows = append(rows, "", sRed.Render(cut(chat.CleanLine(tr(p.err.Error())), textWidth)))
 	}
 	rows = append(rows, "")
 	items := m.profileItems()
@@ -340,8 +371,8 @@ func (m *Model) profilePane(width, height int) []string {
 			m.zone(x+(left-2)/2, 2+photoRows, (left-2)-(left-2)/2, func() tea.Cmd { m.flip(1); return nil })
 		}
 	}
-	m.closeZone(width, func() tea.Cmd { m.profile = nil; return nil })
-	return box(append([]string{""}, shown...), "profile", "esc: close", width, height, cAccent)
+	m.closeZone(width, func() tea.Cmd { m.closeProfile(); return nil })
+	return box(append([]string{""}, shown...), tr("profile"), trf("esc: %s", p.leave()), width, height, cAccent)
 }
 
 // Opening and saving files.
@@ -359,13 +390,15 @@ func (m *Model) openFile(msg chat.Message) tea.Cmd {
 		return nil
 	case msg.File.Playable():
 		return m.playSound(msg)
+	case isRound(msg.File):
+		return tea.Batch(m.played(msg), m.openRound(msg))
 	case enlarges(msg.File):
 		m.viewer = &msg
 		return nil
 	case msg.File.Kind == chat.Video:
 		return m.watch(msg)
 	}
-	return m.say("Can't open this here yet; press s to save it", false)
+	return m.say(tr("Can't open this here yet; press s to save it"), false)
 }
 
 // enlarges reports whether a file opens here as a picture.
@@ -380,11 +413,11 @@ func isMovie(msg *chat.Message) bool {
 
 // watchWhole is for videos which can only be played once all of it is here.
 func (m *Model) watchWhole(msg chat.Message) tea.Cmd {
-	path, err := m.temp("video")
+	path, err := m.tempFor(msg.File, "video")
 	if err != nil {
-		return m.fail("Couldn't play this", err)
+		return m.fail(tr("Couldn't play this"), err)
 	}
-	return tea.Batch(m.say("Opening the video…", false), func() tea.Msg {
+	return tea.Batch(m.say(tr("Opening the video…"), false), func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, transferTimeout)
 		defer cancel()
 		defer os.Remove(path)
@@ -395,7 +428,7 @@ func (m *Model) watchWhole(msg chat.Message) tea.Cmd {
 		if err == nil {
 			err = audio.Watch(m.ctx, path, msg.Sender)
 		}
-		return doneMsg{problem: "Couldn't play this", err: err}
+		return doneMsg{problem: tr("Couldn't play this"), err: err}
 	})
 }
 
@@ -431,18 +464,38 @@ func (m *Model) save(msg chat.Message) tea.Cmd { return m.saveInto(m.saveDir(), 
 
 // saveElsewhere saves one file to another folder than usual.
 func (m *Model) saveElsewhere(msg chat.Message) tea.Cmd {
-	items := m.pathItems("Save to", true, m.saveDir(), func(dir string) tea.Cmd { return m.saveInto(dir, msg) })
-	return m.showMenu("save to another folder", "Only this file. The usual folder is in the settings.", append(items, menuItem{label: "cancel"})...)
+	items := m.pathItems(tr("Save to"), true, m.saveDir(), func(dir string) tea.Cmd { return m.saveInto(dir, msg) })
+	return m.showMenu(tr("save to another folder"), tr("Only this file. The usual folder is in the settings."), append(items, menuItem{label: tr("cancel")})...)
 }
 
 func (m *Model) saveInto(dir string, msg chat.Message) tea.Cmd {
 	if msg.File == nil {
-		return m.say("There's no file in this message", false)
+		return m.say(tr("There's no file in this message"), false)
 	}
-	return tea.Batch(m.say("Saving…", false), func() tea.Msg {
+	if m.inCache(dir) {
+		return m.say(noSavingInCache(), true)
+	}
+	temp, err := m.tempFor(msg.File, "save")
+	if err != nil {
+		return m.fail(tr("Couldn't save the file"), err)
+	}
+	// It's only copied once all of it is here.
+	return tea.Batch(m.say(tr("Saving…"), false), func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, transferTimeout)
 		defer cancel()
-		path, err := saveTo(dir, msg.File.Name, func(f *os.File) error { return m.backend.Download(ctx, msg, f) })
+		src, err := os.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+		if err != nil {
+			return savedMsg{"", err}
+		}
+		defer os.Remove(temp)
+		defer src.Close()
+		if err := m.backend.Download(ctx, msg, src); err != nil {
+			return savedMsg{"", err}
+		}
+		if _, err := src.Seek(0, io.SeekStart); err != nil {
+			return savedMsg{"", err}
+		}
+		path, err := saveTo(dir, msg.File.Name, func(f *os.File) error { _, err := io.Copy(f, src); return err })
 		return savedMsg{path, err}
 	})
 }
@@ -462,7 +515,7 @@ func downloads() string {
 func saveTo(dir, name string, write func(*os.File) error) (string, error) {
 	name = strings.TrimLeft(filepath.Base(filepath.Clean("/"+chat.CleanLine(name))), ".-/ ")
 	if name == "" {
-		name = "file"
+		name = tr("file")
 	}
 	ext := filepath.Ext(name)
 	stem := strings.TrimSuffix(name, ext)
@@ -499,6 +552,7 @@ func saveTo(dir, name string, write func(*os.File) error) (string, error) {
 // Playing.
 
 func (m *Model) stopSound() {
+	m.playerOn = false
 	if m.play != nil {
 		m.play.close()
 		m.setPlay(nil)
@@ -516,17 +570,24 @@ func (m *Model) playSound(msg chat.Message) tea.Cmd {
 	if p := m.play; p != nil && p.msgID == msg.ID && p.chatID == msg.ChatID {
 		return m.toggleSound()
 	}
+	return tea.Batch(m.played(msg), m.startSound(msg, m.queueFor(msg)))
+}
+
+// startSound plays a sound, with the list it's in for the next one.
+func (m *Model) startSound(msg chat.Message, list func() []chat.Message) tea.Cmd {
+	focused := m.playerOn
 	m.stopSound()
+	m.playerOn = focused // going on to the next song keeps the keys
 	name := msg.File.Name
 	if msg.File.Kind == chat.Voice {
 		name = msg.Sender
 	}
-	p := &playing{msgID: msg.ID, chatID: msg.ChatID, name: name}
+	p := &playing{msgID: msg.ID, chatID: msg.ChatID, name: name, kind: msg.File.Kind, list: list}
 	p.state.Duration = float64(msg.File.Duration)
 	set := m.sound
-	path, err := m.temp("sound")
+	path, err := m.tempFor(msg.File, "sound")
 	if err != nil {
-		return m.fail("Couldn't play this", err)
+		return m.fail(tr("Couldn't play this"), err)
 	}
 	m.setPlay(p)
 	return func() tea.Msg {
@@ -560,7 +621,7 @@ func (m *Model) gotSound(msg playMsg) tea.Cmd {
 	}
 	if msg.err != nil {
 		m.stopSound()
-		return m.fail("Couldn't play this", msg.err)
+		return m.fail(tr("Couldn't play this"), msg.err)
 	}
 	m.play.sound = msg.sound
 	if mv := m.play.movie; mv != nil {
@@ -590,11 +651,14 @@ func (m *Model) gotSoundState(msg playStateMsg) tea.Cmd {
 	}
 	if msg.done {
 		failed := msg.play.sound.Failed()
+		focused := m.playerOn
 		m.stopSound()
 		if failed {
-			return m.say("mpv couldn't play this", true)
+			return m.say(tr("mpv couldn't play this"), true)
 		}
-		return nil
+		cmd := m.playNext(msg.play)
+		m.playerOn = focused && m.play != nil
+		return cmd
 	}
 	if msg.state.Duration == 0 {
 		msg.state.Duration = m.play.state.Duration
@@ -685,13 +749,13 @@ func (m *Model) attach(id int64, paths ...string) tea.Cmd {
 	for _, path := range paths {
 		info, err := os.Stat(path)
 		if err == nil && !info.Mode().IsRegular() {
-			err = errors.New(filepath.Base(path) + " isn't a regular file")
+			err = errors.New(trf("%s isn't a regular file", filepath.Base(path)))
 		}
 		if err != nil {
-			return m.fail("Can't attach", err)
+			return m.fail(tr("Can't attach"), err)
 		}
 		if len(m.attachments[id]) >= maxFiles {
-			return m.say(fmt.Sprintf("%d files is the most at once", maxFiles), true)
+			return m.say(trf("%d files is the most at once", maxFiles), true)
 		}
 		if !slices.ContainsFunc(m.attachments[id], func(u chat.Upload) bool { return u.Path == path }) {
 			m.attachments[id] = append(m.attachments[id], chat.Upload{Path: path})
@@ -725,7 +789,7 @@ func (m *Model) keyPath(k tea.KeyPressMsg) tea.Cmd {
 // usable meanwhile, and the file goes to the chat it was picked for.
 func (m *Model) browse() tea.Cmd {
 	id := m.conv.chat.ID
-	return m.pickPaths("Send files", false, true, m.browseDir, func(paths []string) tea.Cmd {
+	return m.pickPaths(tr("Send files"), false, true, m.browseDir, func(paths []string) tea.Cmd {
 		if cmd := m.attach(id, paths...); cmd != nil {
 			return cmd
 		}
@@ -743,7 +807,7 @@ func (m *Model) pickPath(title string, dir bool, start string, done func(string)
 
 func (m *Model) pickPaths(title string, dir, several bool, start string, done func([]string) tea.Cmd) tea.Cmd {
 	if m.browsing {
-		return m.say("The file window is already open", false)
+		return m.say(tr("The file window is already open"), false)
 	}
 	if start == "" {
 		start = expand("~")
@@ -759,7 +823,7 @@ func (m *Model) pickPaths(title string, dir, several bool, start string, done fu
 	cmd := exec.CommandContext(m.ctx, "zenity", args...)
 	if _, err := exec.LookPath("zenity"); err != nil {
 		if _, err := exec.LookPath("kdialog"); err != nil {
-			return m.say("Install zenity or kdialog to pick files in a window", true)
+			return m.say(tr("Install zenity or kdialog to pick files in a window"), true)
 		}
 		ask := "--getopenfilename"
 		if dir {
@@ -785,7 +849,7 @@ func (m *Model) pickPaths(title string, dir, several bool, start string, done fu
 func (m *Model) gotBrowsed(msg browsedMsg) tea.Cmd {
 	m.browsing = false
 	if msg.err != nil {
-		return m.fail("Couldn't open the file window", msg.err)
+		return m.fail(tr("Couldn't open the file window"), msg.err)
 	}
 	if len(msg.paths) == 0 {
 		return nil
@@ -802,7 +866,7 @@ func (m *Model) gotPasted(msg pastedMsg) tea.Cmd {
 	here := m.conv.chat != nil && m.conv.chat.ID == msg.chatID
 	switch {
 	case msg.err != nil:
-		return m.fail("Can't attach", msg.err)
+		return m.fail(tr("Can't attach"), msg.err)
 	case msg.path == "":
 		if here && m.focus == onComposer {
 			return textarea.Paste
@@ -864,9 +928,9 @@ func complete(path string) string {
 
 // pasteImage attaches a picture from the clipboard, or pastes text.
 func (m *Model) pasteImage() tea.Cmd {
-	path, err := m.temp("clipboard.png")
+	path, err := m.tempHere("clipboard.png")
 	if err != nil {
-		return m.fail("Can't attach", err)
+		return m.fail(tr("Can't attach"), err)
 	}
 	id := m.conv.chat.ID
 	m.pasting, m.sendAfterPaste = id, false
@@ -889,15 +953,15 @@ func (m *Model) pasteImage() tea.Cmd {
 
 func (m *Model) startRecording() tea.Cmd {
 	m.stopSound()
-	path, err := m.temp("voice.ogg")
+	path, err := m.tempHere("voice.ogg")
 	if err != nil {
-		return m.fail("Can't record", err)
+		return m.fail(tr("Can't record"), err)
 	}
 	rec, err := audio.Record(m.ctx, path)
 	if err != nil {
-		return m.fail("Can't record", err)
+		return m.fail(tr("Can't record"), err)
 	}
-	m.record = &recording{chatID: m.conv.chat.ID, topic: m.conv.topic, replyTo: m.replyTo, rec: rec}
+	m.record = &recording{chatID: m.conv.chat.ID, topic: m.conv.topic, replyTo: m.replyTo, quote: m.quoted(), rec: rec}
 	return recordTick(m.record)
 }
 
@@ -923,11 +987,11 @@ func (m *Model) keyRecording(k tea.KeyPressMsg) tea.Cmd {
 
 func (m *Model) gotRecording(msg recordedMsg) tea.Cmd {
 	if msg.err != nil {
-		return m.fail("Can't record", msg.err)
+		return m.fail(tr("Can't record"), msg.err)
 	}
 	if m.replyTo == msg.rec.replyTo {
 		m.replyTo = 0
 	}
 	up := chat.Upload{Path: msg.rec.rec.Path, Voice: true, Duration: msg.seconds}
-	return m.enqueue(outgoing{chatID: msg.rec.chatID, topic: msg.rec.topic, replyTo: msg.rec.replyTo, files: []chat.Upload{up}})
+	return m.enqueue(outgoing{chatID: msg.rec.chatID, topic: msg.rec.topic, replyTo: msg.rec.replyTo, quote: msg.rec.quote, files: []chat.Upload{up}})
 }

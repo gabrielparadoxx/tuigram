@@ -9,8 +9,10 @@ import (
 	"github.com/gotd/td/tg"
 
 	"tuigram/internal/chat"
+	"tuigram/internal/lang"
 )
 
+// Profile returns what is known about a person, group or channel.
 func (c *Client) Profile(ctx context.Context, id int64) (chat.Profile, error) {
 	in, err := c.input(id)
 	if err != nil {
@@ -97,24 +99,24 @@ func (c *Client) chatProfile(out *chat.Profile, res *tg.MessagesChatFull) {
 func lastSeen(s tg.UserStatusClass, now time.Time) string {
 	switch s := s.(type) {
 	case *tg.UserStatusOnline:
-		return "online"
+		return lang.T("online")
 	case *tg.UserStatusOffline:
 		t := time.Unix(int64(s.WasOnline), 0)
 		switch ago := now.Sub(t); {
 		case ago < time.Minute:
-			return "last seen just now"
+			return lang.T("last seen just now")
 		case ago < time.Hour:
-			return fmt.Sprintf("last seen %d min ago", int(ago.Minutes()))
+			return lang.F("last seen %d min ago", int(ago.Minutes()))
 		case ago < 20*time.Hour:
-			return "last seen at " + t.Format("15:04")
+			return lang.F("last seen at %s", t.Format("15:04"))
 		}
-		return "last seen " + t.Format("2 Jan 2006, 15:04")
+		return lang.F("last seen %s", lang.Date(t, "2 Jan 2006, 15:04"))
 	case *tg.UserStatusRecently:
-		return "last seen recently"
+		return lang.T("last seen recently")
 	case *tg.UserStatusLastWeek:
-		return "last seen within a week"
+		return lang.T("last seen within a week")
 	case *tg.UserStatusLastMonth:
-		return "last seen within a month"
+		return lang.T("last seen within a month")
 	}
-	return "last seen a long time ago"
+	return lang.T("last seen a long time ago")
 }

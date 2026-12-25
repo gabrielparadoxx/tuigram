@@ -9,6 +9,7 @@ import (
 	"github.com/gotd/td/tg"
 
 	"tuigram/internal/chat"
+	"tuigram/internal/lang"
 )
 
 const unknown = "Unknown"
@@ -27,6 +28,11 @@ type peer struct {
 	forum   bool
 	left    bool // a public one we aren't in
 	rights  chat.Right
+	// username is without the @.
+	username string
+	// inline is set for bots which answer inside of messages.
+	inline  bool
+	contact bool
 }
 
 func peerID(p tg.PeerClass) int64 {
@@ -42,21 +48,23 @@ func peerID(p tg.PeerClass) int64 {
 }
 
 func userPeer(u *tg.User) peer {
-	p := peer{kind: chat.User, canSend: !u.Deleted}
+	p := peer{kind: chat.User, canSend: !u.Deleted, contact: u.Contact}
 	p.name = chat.CleanLine(u.FirstName + " " + u.LastName)
 	switch {
 	case u.Self:
-		p.name = "Saved Messages"
+		p.name = lang.T("Saved Messages")
 	case u.Deleted:
-		p.name = "Deleted account"
+		p.name = lang.T("Deleted account")
 	case p.name == "" && u.Username != "":
 		p.name = "@" + chat.CleanLine(u.Username)
 	case p.name == "":
-		p.name = "Unnamed"
+		p.name = lang.T("Unnamed")
 	}
 	if u.Bot {
 		p.kind = chat.Bot
+		_, p.inline = u.GetBotInlinePlaceholder()
 	}
+	p.username = publicName(u.Username, u.Usernames)
 	if ph, ok := u.Photo.(*tg.UserProfilePhoto); ok {
 		p.photo, p.photoDC = ph.PhotoID, ph.DCID
 	}
@@ -64,6 +72,20 @@ func userPeer(u *tg.User) peer {
 		p.input = &tg.InputPeerUser{UserID: u.ID, AccessHash: u.AccessHash}
 	}
 	return p
+}
+
+// publicName returns the username of a person, group or channel. Some have
+// several, and then only the list is set.
+func publicName(only string, list []tg.Username) string {
+	if only != "" {
+		return chat.CleanLine(only)
+	}
+	for _, n := range list {
+		if n.Active {
+			return chat.CleanLine(n.Username)
+		}
+	}
+	return ""
 }
 
 func groupPeer(c *tg.Chat) peer {
@@ -90,6 +112,7 @@ func channelPeer(c *tg.Channel) peer {
 	admin, isAdmin := c.GetAdminRights()
 	p.owner, p.rights = c.Creator, fromRights(admin)
 	p.forum, p.left = c.Forum, c.Left
+	p.username = publicName(c.Username, c.Usernames)
 	if c.Broadcast {
 		p.kind = chat.Channel
 		p.canSend = c.Creator || admin.PostMessages
@@ -108,7 +131,7 @@ func title(s string) string {
 	if s = chat.CleanLine(s); s != "" {
 		return s
 	}
-	return "Untitled"
+	return lang.T("Untitled")
 }
 
 func (c *Client) remember(e tg.Entities) {
@@ -145,7 +168,7 @@ func (c *Client) peer(id int64) (peer, bool) {
 
 func (c *Client) name(id int64) string {
 	if id == c.selfID {
-		return "You"
+		return lang.T("You")
 	}
 	if p, ok := c.peer(id); ok {
 		return p.name
@@ -163,7 +186,9 @@ func (c *Client) message(raw tg.MessageClass) (chat.Message, bool) {
 			Date:   time.Unix(int64(m.Date), 0),
 			Out:    m.Out,
 			Pinned: m.Pinned,
-			Edited: m.EditDate != 0 && !m.EditHide,
+			// "Media" is what Telegram calls it, even if there is none.
+			Mention: m.Mentioned && m.MediaUnread && !m.Out,
+			Edited:  m.EditDate != 0 && !m.EditHide,
 		}
 		out.Text, out.Entities = formatted(m.Message, m.Entities)
 		out.Album, _ = m.GetGroupedID()
@@ -184,25 +209,41 @@ func (c *Client) message(raw tg.MessageClass) (chat.Message, bool) {
 				out.Place.Title, out.Place.Address = chat.CleanLine(x.Title), chat.CleanLine(x.Address)
 			}
 		}
+		if r, ok := m.GetReactions(); ok {
+			out.Reactions, out.PartialReactions = reactions(r), r.Min
+		}
 		out.File = file(m.Media, out.ChatID, out.ID)
+		out.Web = c.webPage(m, out.ChatID)
 		c.sender(&out, m.FromID)
 		if r, ok := m.ReplyTo.(*tg.MessageReplyHeader); ok && r.ReplyToPeerID == nil {
 			// In forums every message "replies" to the start of its topic.
 			if !r.ForumTopic || r.ReplyToTopID != 0 {
-				out.ReplyTo = r.ReplyToMsgID
+				out.ReplyTo, out.Quoted = r.ReplyToMsgID, chat.CleanLine(r.QuoteText)
 			}
+			out.Thread = r.ReplyToTopID
+			if out.Thread == 0 {
+				out.Thread = r.ReplyToMsgID
+			}
+		} else if ok {
+			c.otherReply(&out, r)
+		}
+		if r, ok := m.GetReplies(); ok && r.Comments {
+			out.CanComment, out.Comments = true, r.Replies
 		}
 		if f, ok := m.GetFwdFrom(); ok {
 			out.Forward = chat.CleanLine(f.FromName)
 			if f.FromID != nil {
 				out.Forward = c.name(peerID(f.FromID))
+				if p, ok := c.peer(peerID(f.FromID)); ok && p.input != nil {
+					out.ForwardChat, out.ForwardMsg = peerID(f.FromID), f.ChannelPost
+				}
 			}
 			if out.Forward == "" {
 				out.Forward = unknown
 			}
 		}
 		if out.Text == "" && out.Media == "" {
-			out.Media = "unsupported message"
+			out.Media = lang.T("unsupported message")
 		}
 		return out, true
 	case *tg.MessageService:
@@ -255,6 +296,9 @@ func (c *Client) sender(m *chat.Message, from tg.PeerClass) {
 	default:
 		m.SenderID = m.ChatID
 	}
+	if p, ok := c.peer(m.SenderID); ok && p.input != nil {
+		m.SenderPhoto = p.photo
+	}
 	m.Sender = c.name(m.SenderID)
 
 	// Some senders come without an access hash. Telegram lets us refer to
@@ -272,42 +316,42 @@ func (c *Client) sender(m *chat.Message, from tg.PeerClass) {
 func (c *Client) action(a tg.MessageActionClass) string {
 	switch a := a.(type) {
 	case *tg.MessageActionChatCreate:
-		return "created the group"
+		return lang.T("created the group")
 	case *tg.MessageActionChannelCreate:
-		return "was created"
+		return lang.T("was created")
 	case *tg.MessageActionChatEditTitle:
-		return fmt.Sprintf("renamed the chat to %q", chat.CleanLine(a.Title))
+		return lang.F("renamed the chat to %q", chat.CleanLine(a.Title))
 	case *tg.MessageActionChatEditPhoto:
-		return "changed the chat photo"
+		return lang.T("changed the chat photo")
 	case *tg.MessageActionChatDeletePhoto:
-		return "removed the chat photo"
+		return lang.T("removed the chat photo")
 	case *tg.MessageActionChatAddUser:
 		names := make([]string, len(a.Users))
 		for i, id := range a.Users {
 			names[i] = c.name(id)
 		}
-		return "added " + strings.Join(names, ", ")
+		return lang.F("added %s", strings.Join(names, ", "))
 	case *tg.MessageActionChatDeleteUser:
-		return "removed " + c.name(a.UserID)
+		return lang.F("removed %s", c.name(a.UserID))
 	case *tg.MessageActionChatJoinedByLink, *tg.MessageActionChatJoinedByRequest:
-		return "joined the group"
+		return lang.T("joined the group")
 	case *tg.MessageActionPinMessage:
-		return "pinned a message"
+		return lang.T("pinned a message")
 	case *tg.MessageActionPhoneCall:
 		if a.Duration > 0 {
-			return "called, " + (time.Duration(a.Duration) * time.Second).String()
+			return lang.F("called, %s", (time.Duration(a.Duration) * time.Second).String())
 		}
-		return "called, no answer"
+		return lang.T("called, no answer")
 	case *tg.MessageActionGroupCall:
-		return "started or ended a call"
+		return lang.T("started or ended a call")
 	case *tg.MessageActionContactSignUp:
-		return "joined Telegram"
+		return lang.T("joined Telegram")
 	case *tg.MessageActionHistoryClear:
-		return "cleared the history"
+		return lang.T("cleared the history")
 	case *tg.MessageActionTopicCreate:
-		return fmt.Sprintf("created the topic %q", chat.CleanLine(a.Title))
+		return lang.F("created the topic %q", chat.CleanLine(a.Title))
 	}
-	return "did something this app can't show yet"
+	return lang.T("did something this app can't show yet")
 }
 
 func mediaLabel(m tg.MessageMediaClass) string {
@@ -315,32 +359,42 @@ func mediaLabel(m tg.MessageMediaClass) string {
 	case nil, *tg.MessageMediaEmpty, *tg.MessageMediaWebPage:
 		return ""
 	case *tg.MessageMediaPhoto:
-		return "photo"
+		return lang.T("photo")
 	case *tg.MessageMediaDocument:
 		if d, ok := m.Document.(*tg.Document); ok {
-			return documentLabel(d)
+			if label := documentLabel(d); m.Round && !strings.HasPrefix(label, lang.T("video message")) {
+				dur := 0
+				for _, a := range d.Attributes {
+					if v, ok := a.(*tg.DocumentAttributeVideo); ok {
+						dur = int(v.Duration)
+					}
+				}
+				return lang.T(lang.T("video message")) + " " + clock(dur)
+			} else {
+				return label
+			}
 		}
-		return "file"
+		return lang.T("file")
 	case *tg.MessageMediaContact:
-		return "contact " + chat.CleanLine(m.FirstName+" "+m.LastName)
+		return lang.T("contact") + " " + chat.CleanLine(m.FirstName+" "+m.LastName)
 	case *tg.MessageMediaGeo, *tg.MessageMediaGeoLive:
-		return "location"
+		return lang.T("location")
 	case *tg.MessageMediaVenue:
-		return "location " + chat.CleanLine(m.Title)
+		return lang.T("location") + " " + chat.CleanLine(m.Title)
 	case *tg.MessageMediaPoll:
-		return "poll " + chat.CleanLine(m.Poll.Question.Text)
+		return lang.T("poll") + " " + chat.CleanLine(m.Poll.Question.Text)
 	case *tg.MessageMediaDice:
 		return fmt.Sprintf("%s %d", chat.CleanLine(m.Emoticon), m.Value)
 	case *tg.MessageMediaStory:
-		return "story"
+		return lang.T("story")
 	case *tg.MessageMediaGame:
-		return "game"
+		return lang.T("game")
 	case *tg.MessageMediaInvoice:
-		return "invoice"
+		return lang.T("invoice")
 	case *tg.MessageMediaToDo:
-		return "checklist"
+		return lang.T("checklist")
 	}
-	return "unsupported media"
+	return lang.T("unsupported media")
 }
 
 func documentLabel(d *tg.Document) string {
@@ -348,20 +402,20 @@ func documentLabel(d *tg.Document) string {
 	for _, attr := range d.Attributes {
 		switch a := attr.(type) {
 		case *tg.DocumentAttributeSticker:
-			return strings.TrimSpace("sticker " + chat.CleanLine(a.Alt))
+			return strings.TrimSpace(lang.T("sticker") + " " + chat.CleanLine(a.Alt))
 		case *tg.DocumentAttributeAnimated:
-			label = "GIF"
+			label = lang.T("GIF")
 		case *tg.DocumentAttributeVideo:
 			if label == "" {
-				label = "video " + clock(int(a.Duration))
+				label = lang.T("video") + " " + clock(int(a.Duration))
 				if a.RoundMessage {
-					label = "video message " + clock(int(a.Duration))
+					label = lang.T(lang.T("video message")) + " " + clock(int(a.Duration))
 				}
 			}
 		case *tg.DocumentAttributeAudio:
-			label = "audio " + clock(a.Duration)
+			label = lang.T("audio") + " " + clock(a.Duration)
 			if a.Voice {
-				label = "voice " + clock(a.Duration)
+				label = lang.T("voice") + " " + clock(a.Duration)
 			}
 		case *tg.DocumentAttributeFilename:
 			name = chat.CleanLine(a.FileName)
@@ -370,7 +424,7 @@ func documentLabel(d *tg.Document) string {
 	if label != "" {
 		return label
 	}
-	return strings.TrimSpace("file " + name)
+	return strings.TrimSpace(lang.T("file") + " " + name)
 }
 
 func clock(seconds int) string { return fmt.Sprintf("%d:%02d", seconds/60, seconds%60) }

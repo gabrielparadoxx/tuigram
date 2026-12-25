@@ -18,6 +18,7 @@ import (
 
 	"tuigram/internal/background"
 	"tuigram/internal/cache"
+	"tuigram/internal/lang"
 	"tuigram/internal/notify"
 	"tuigram/internal/telegram"
 	"tuigram/internal/ui"
@@ -194,6 +195,7 @@ func runBackground(ctx context.Context) error {
 	if _, err := toml.DecodeFile(confPath, &conf); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	lang.Use(conf.Language)
 	session := filepath.Join(dir, "session.json")
 	if _, err := os.Stat(session); err != nil || conf.APIID == 0 || conf.APIHash == "" {
 		return errLoggedOut
@@ -256,10 +258,15 @@ func runBackground(ctx context.Context) error {
 		fmt.Fprintln(os.Stderr, "no icon in the bar:", err)
 	}
 
+	route, err := telegram.ParseProxy(conf.Proxy)
+	if err != nil {
+		return fmt.Errorf("the proxy in the settings: %w", err)
+	}
 	const first, longest = 5 * time.Second, 5 * time.Minute
 	for wait := first; ; wait = min(2*wait, longest) {
 		started := time.Now()
-		client := telegram.New(conf.APIID, conf.APIHash, session)
+		client := telegram.New(conf.APIID, conf.APIHash, session, route)
+		client.UseSecrets(secretDir(dir), secretKey, true)
 		err := client.Run(ctx, silent{}, func(ctx context.Context) error {
 			return background.Run(ctx, cache.Wrap(client, store), desktop, conf.Notifications,
 				func(r notify.Response) error { return open("-open", r.String()) }, unread)

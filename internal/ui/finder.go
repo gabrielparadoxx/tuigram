@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"tuigram/internal/chat"
+	"tuigram/internal/lang"
 )
 
 const finderPage = 50
@@ -32,9 +33,9 @@ type finderMsg struct {
 
 // askSearch asks what to look for in a chat, or everywhere.
 func (m *Model) askSearch(id int64) tea.Cmd {
-	title, name, topic, was := "search all messages", "all chats", 0, ""
+	title, name, topic, was := tr("search all messages"), tr("all chats"), 0, ""
 	if c := m.chat(id); c != nil {
-		title, name = "search in "+c.Name, c.Name
+		title, name = trf("search in %s", c.Name), c.Name
 		if m.conv.chat == c {
 			topic = m.conv.topic
 		}
@@ -42,7 +43,7 @@ func (m *Model) askSearch(id int64) tea.Cmd {
 	if m.finder != nil && m.finder.chatID == id {
 		was = m.finder.query
 	}
-	return m.ask(title, "words in the message", was, 100, func(q string) tea.Cmd {
+	return m.ask(title, tr("words in the message"), was, 100, func(q string) tea.Cmd {
 		if q == "" {
 			return nil
 		}
@@ -127,7 +128,7 @@ func (m *Model) finderPane(width, height int) []string {
 		who := msg.Sender
 		if v.chatID == 0 {
 			if c := m.chat(msg.ChatID); c != nil && c.Name != who {
-				who += " in " + c.Name
+				who += trf(" in %s", c.Name)
 			}
 		}
 		bar := "  "
@@ -137,19 +138,19 @@ func (m *Model) finderPane(width, height int) []string {
 		for y := range 2 {
 			m.zone(x, 1+len(rows)+y, inner, func() tea.Cmd { v.cursor = i; return m.jump(msg) })
 		}
-		rows = append(rows, bar+between(sAccent.Render(who), sDim.Render(msg.Date.Format("2 Jan 2006, 15:04")), inner-2),
+		rows = append(rows, bar+between(sAccent.Render(who), sDim.Render(lang.Date(msg.Date, "2 Jan 2006, 15:04")), inner-2),
 			bar+snippet(msg.Summary(), v.query, inner-2))
 	}
 	switch {
 	case v.err != nil:
-		rows = append(rows, sRed.Render(cut("  "+chat.CleanLine(v.err.Error()), inner)))
+		rows = append(rows, sRed.Render(cut("  "+chat.CleanLine(tr(v.err.Error())), inner)))
 	case v.loading && len(v.list) == 0:
-		rows = append(rows, sDim.Render("  searching…"))
+		rows = append(rows, sDim.Render(tr("  searching…")))
 	case len(v.list) == 0:
-		rows = append(rows, sDim.Render("  nothing found"))
+		rows = append(rows, sDim.Render(tr("  nothing found")))
 	}
-	m.statusZones(0, "/: search again · esc: close")
-	return box(rows[:min(len(rows), max(0, height-2))], "“"+v.query+"” in "+v.name, "/: search again · esc: close", width, height, cAccent)
+	m.statusZones(0, tr("/: search again · esc: close"))
+	return box(rows[:min(len(rows), max(0, height-2))], trf("“%s” in %s", v.query, v.name), tr("/: search again · esc: close"), width, height, cAccent)
 }
 
 // snippet shows the part of a text around what was searched for.

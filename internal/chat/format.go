@@ -25,6 +25,7 @@ const (
 	Link    // URL is the address
 	Mention // User is set if there's no username
 	Tag     // a hashtag or command
+	Custom  // an emoji from a pack, User is its ID
 )
 
 // Entity formats the bytes [From, To) of a text.

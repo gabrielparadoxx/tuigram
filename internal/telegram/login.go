@@ -19,6 +19,8 @@ type Prompter interface {
 
 const loginAttempts = 3
 
+var errBadAPI = errors.New("Telegram rejected the api_id or api_hash; check them at https://my.telegram.org")
+
 func (c *Client) login(ctx context.Context, p Prompter) error {
 	status, err := c.td.Auth().Status(ctx)
 	if err != nil {
@@ -31,9 +33,12 @@ func (c *Client) login(ctx context.Context, p Prompter) error {
 	var phone string
 	var res tg.AuthSentCodeClass
 	for attempt := 1; ; attempt++ {
-		phone, err = p.Ask(ctx, "Your full phone number, with country code (like +251912345678): ")
+		phone, err = p.Ask(ctx, "Your full phone number, with country code (like +251912345678),\nor only enter to scan a QR code with your phone instead: ")
 		if err != nil {
 			return err
+		}
+		if phone == "" {
+			return c.loginQR(ctx, p)
 		}
 		res, err = c.td.Auth().SendCode(ctx, phone, auth.SendCodeOptions{})
 		if err == nil {
@@ -41,7 +46,7 @@ func (c *Client) login(ctx context.Context, p Prompter) error {
 		}
 		switch {
 		case tgerr.Is(err, "API_ID_INVALID"):
-			return errors.New("Telegram rejected the api_id or api_hash; check them at https://my.telegram.org")
+			return errBadAPI
 		case tgerr.Is(err, "PHONE_NUMBER_INVALID") && attempt < loginAttempts:
 			p.Say("Telegram doesn't recognise that number, try again.")
 		default:

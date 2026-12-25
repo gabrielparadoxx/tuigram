@@ -2,15 +2,21 @@ package ui
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"tuigram/internal/chat"
 )
+
+// patience is how long run waits for a command. Those which take longer count as
+// timers. Tests which decode pictures need more, as the race detector is slow.
+var patience = 150 * time.Millisecond
 
 // run applies the messages a command produces, except for timers.
 func run(m *Model, cmd tea.Cmd) {
@@ -31,7 +37,7 @@ func run(m *Model, cmd tea.Cmd) {
 				run(m, next)
 			}
 		}
-	case <-time.After(150 * time.Millisecond):
+	case <-time.After(patience):
 	}
 }
 
@@ -40,13 +46,7 @@ func clickOn(t *testing.T, m *Model, text string, button tea.MouseButton) {
 	t.Helper()
 	for y, line := range strings.Split(screen(m), "\n") {
 		if i := strings.Index(line, text); i >= 0 {
-			x := len([]rune(line[:i]))
-			for _, r := range line[:i] { // wide characters
-				if r >= 0x1F000 {
-					x++
-				}
-			}
-			run(m, m.click(tea.Mouse{X: x, Y: y, Button: button}))
+			run(m, m.click(tea.Mouse{X: ansi.StringWidth(line[:i]), Y: y, Button: button}))
 			m.resize()
 			return
 		}
@@ -277,15 +277,29 @@ func TestMouseButtons(t *testing.T) {
 }
 
 func TestClipsStop(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg isn't available")
+	}
 	m := setup(t)
 	open(m, nerds)
-	run(m, m.animate())
+	clear(m.clips) // open doesn't run what follows, which loads them
+	var load func(tea.Msg)
+	load = func(msg tea.Msg) { // without the hurry of run
+		if batch, ok := msg.(tea.BatchMsg); ok {
+			for _, cmd := range batch {
+				load(cmd())
+			}
+			return
+		}
+		m.Update(msg)
+	}
+	load(m.animate()())
 	if len(m.clips) != 1 {
 		t.Fatal("GIF not loaded")
 	}
 	for _, c := range m.clips {
-		if len(c.frames) < 10 {
-			t.Skip("ffmpeg isn't available")
+		if c.frames == nil || c.frames.Len < 10 {
+			t.Fatal("GIF not decoded")
 		}
 		if _, on := c.frame(c.started.Add(time.Second), false); !on {
 			t.Error("should move")

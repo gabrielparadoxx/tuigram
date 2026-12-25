@@ -20,7 +20,10 @@ import (
 
 	"tuigram/internal/cache"
 	"tuigram/internal/demo"
+	"tuigram/internal/keyring"
+	"tuigram/internal/lang"
 	"tuigram/internal/notify"
+	"tuigram/internal/secret"
 	"tuigram/internal/telegram"
 	"tuigram/internal/ui"
 )
@@ -32,15 +35,30 @@ type config struct {
 	SaveTo string `toml:"save_to,omitempty"`
 	// CacheMB is the size of the cache. 0 turns it off.
 	CacheMB *int `toml:"cache_mb,omitempty"`
+	// MemoryMB is how much of the cache is kept in memory too.
+	MemoryMB *int `toml:"memory_mb,omitempty"`
 	// Notifications is full, names or off.
 	Notifications string `toml:"notifications,omitempty"`
 	// Background is quit, login or off.
 	Background string `toml:"background,omitempty"`
+	// LinkPreviews is full, text or off.
+	LinkPreviews string `toml:"link_previews,omitempty"`
+	// Accent is a color like purple or #cba6f7, or terminal.
+	Accent string `toml:"accent,omitempty"`
+	// Language is a code like fr, empty for that of the system.
+	Language string `toml:"language,omitempty"`
+	// SyncDrafts is off to keep unsent texts here.
+	SyncDrafts *bool `toml:"sync_drafts,omitempty"`
+	// Proxy is an address as telegram.ParseProxy reads it. Without it the
+	// connection is direct.
+	Proxy string `toml:"proxy,omitempty"`
+	// Keys has the usual keys with those to press instead.
+	Keys map[string]string `toml:"keys,omitempty"`
 }
 
 func main() {
 	useDemo := flag.Bool("demo", false, "try the interface with made-up chats")
-	logout := flag.Bool("logout", false, "log out and delete the saved session")
+	logout := flag.Bool("logout", false, "log out, and delete the session, the secret chats and the cached media")
 	images := flag.String("images", "auto", "how to draw pictures: auto, kitty, sixel or blocks")
 	plain := flag.Bool("plain-icons", false, "for terminals without Nerd Font icons")
 	daemon := flag.Bool("background", false, "show notifications without a window")
@@ -70,6 +88,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
+	lang.Use("")
 	var err error
 	switch {
 	case *useDemo:
@@ -102,7 +121,7 @@ func runDemo(ctx context.Context, images tea.ImageProtocol) error {
 	if err != nil {
 		return err
 	}
-	return ui.Run(ctx, cache.Wrap(demo.New(), store), ui.Options{Images: images, Cache: store, Settings: ui.Settings{CacheMB: ui.DefaultCacheMB}})
+	return ui.Run(ctx, cache.Wrap(demo.New(), store), ui.Options{Images: images, Cache: store, Settings: ui.Settings{CacheMB: ui.DefaultCacheMB, MemoryMB: ui.DefaultMemoryMB}})
 }
 
 func run(ctx context.Context, logout bool, images tea.ImageProtocol, start notify.Response) (err error) {
@@ -125,17 +144,35 @@ func run(ctx context.Context, logout bool, images tea.ImageProtocol, start notif
 		return err
 	}
 	session := filepath.Join(dataDir, "session.json")
-	client := telegram.New(conf.APIID, conf.APIHash, session)
+	// A mistake here must not lead to a direct connection.
+	route, err := telegram.ParseProxy(conf.Proxy)
+	if err != nil {
+		return fmt.Errorf("the proxy in %s: %w", confPath, err)
+	}
+	keys, err := ui.ParseKeys(conf.Keys)
+	if err != nil {
+		return fmt.Errorf("the keys in %s: %w", confPath, err)
+	}
+	client := telegram.New(conf.APIID, conf.APIHash, session, route)
+	client.UseSecrets(secretDir(dataDir), secretKey, false)
 
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
 		return err
 	}
-	settings := ui.Settings{SaveDir: conf.SaveTo, CacheMB: ui.DefaultCacheMB, Notify: conf.Notifications, Background: conf.Background}
+	settings := ui.Settings{SaveDir: conf.SaveTo, CacheMB: ui.DefaultCacheMB, MemoryMB: ui.DefaultMemoryMB, Notify: conf.Notifications, Background: conf.Background, Previews: conf.LinkPreviews, Accent: conf.Accent, Language: conf.Language, LocalDrafts: conf.SyncDrafts != nil && !*conf.SyncDrafts}
 	if conf.CacheMB != nil {
 		settings.CacheMB = max(0, *conf.CacheMB)
 	}
-	store, err := cache.Open(filepath.Join(cacheDir, "tuigram", "media"), int64(settings.CacheMB)*1_000_000)
+	if conf.MemoryMB != nil {
+		settings.MemoryMB = max(0, *conf.MemoryMB)
+	}
+	cacheDir = filepath.Join(cacheDir, "tuigram")
+	store, err := cache.Open(filepath.Join(cacheDir, "media"), int64(settings.CacheMB)*1_000_000)
+	if err != nil {
+		return fmt.Errorf("opening the cache: %w", err)
+	}
+	tempDir, err := cache.Temp(cacheDir)
 	if err != nil {
 		return fmt.Errorf("opening the cache: %w", err)
 	}
@@ -147,10 +184,13 @@ func run(ctx context.Context, logout bool, images tea.ImageProtocol, start notif
 		if err := os.Remove(session); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
+		if err := forgetSecrets(ctx, dataDir); err != nil {
+			return fmt.Errorf("logged out, but couldn't delete the secret chats: %w", err)
+		}
 		if err := store.Clear(); err != nil {
 			return fmt.Errorf("logged out, but couldn't clear the cache: %w", err)
 		}
-		fmt.Println("Logged out.")
+		fmt.Println(lang.T("Logged out."))
 		return nil
 	}
 
@@ -158,7 +198,7 @@ func run(ctx context.Context, logout bool, images tea.ImageProtocol, start notif
 	signal.Notify(shutdown, syscall.SIGTERM)
 	desktop, noDesktop := notify.Connect(ctx)
 	stay := noDesktop == nil
-	opts := ui.Options{Images: images, Settings: settings, Cache: store, Open: start}
+	opts := ui.Options{Images: images, Settings: settings, Keys: keys, Cache: store, CacheDir: cacheDir, TempDir: tempDir, Open: start}
 	if noDesktop == nil {
 		opts.Notify = desktop
 		opts.Raise = func() { notify.Raise(ctx) }
@@ -166,11 +206,19 @@ func run(ctx context.Context, logout bool, images tea.ImageProtocol, start notif
 		opts.QuitAll = func() { stay = false }
 	}
 	opts.Save = func(s ui.Settings) error {
-		conf.SaveTo, conf.CacheMB, conf.Notifications, conf.Background = s.SaveDir, &s.CacheMB, s.Notify, s.Background
+		conf.SaveTo, conf.CacheMB, conf.MemoryMB, conf.Notifications, conf.Background, conf.LinkPreviews, conf.Accent, conf.Language = s.SaveDir, &s.CacheMB, &s.MemoryMB, s.Notify, s.Background, s.Previews, s.Accent, s.Language
+		conf.SyncDrafts = nil
+		if s.LocalDrafts {
+			conf.SyncDrafts = new(bool)
+		}
 		return saveConfig(confPath, conf)
 	}
 
-	fmt.Println("Connecting to Telegram… (ctrl+c to stop)")
+	if route != nil {
+		fmt.Println(lang.T("Connecting to Telegram through your proxy… (ctrl+c to stop)"))
+	} else {
+		fmt.Println(lang.T("Connecting to Telegram… (ctrl+c to stop)"))
+	}
 	used := false
 	err = client.Run(ctx, in, func(ctx context.Context) error {
 		if isNew { // the details worked, so keep them
@@ -193,9 +241,27 @@ func run(ctx context.Context, logout bool, images tea.ImageProtocol, start notif
 		if err := goOn(dataDir); err != nil {
 			return fmt.Errorf("couldn't go on in the background: %w", err)
 		}
-		fmt.Println("tuigram goes on in the background for notifications. To stop it: tuigram -stop")
+		fmt.Println(lang.T("tuigram goes on in the background for notifications. To stop it: tuigram -stop"))
 	}
 	return err
+}
+
+// secretKey is what locks the secret chats on disk.
+var secretKey = keyring.Keyring{Name: "secret chats"}
+
+func secretDir(data string) string { return filepath.Join(data, "secret") }
+
+// forgetSecrets deletes the secret chats, which are nowhere else, and their key.
+func forgetSecrets(ctx context.Context, data string) error {
+	dir := secretDir(data)
+	had := secret.HasChats(dir)
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	if had {
+		secretKey.Forget(ctx) // useless without them, so it's no problem if it stays
+	}
+	return nil
 }
 
 func dataDir() (string, error) {
@@ -211,6 +277,10 @@ func loadConfig(ctx context.Context, path string, in *prompter) (c config, isNew
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return c, false, err
 	}
+	if !lang.Known(c.Language) {
+		return c, false, fmt.Errorf("the language in %s has to be one of %s", path, lang.Codes())
+	}
+	lang.Use(c.Language)
 	if c.APIID != 0 && c.APIHash != "" {
 		return c, false, nil
 	}
@@ -248,10 +318,10 @@ func saveConfig(path string, c config) error {
 // prompter asks questions before the interface starts.
 type prompter struct{ in *bufio.Reader }
 
-func (p *prompter) Say(s string) { fmt.Println(s) }
+func (p *prompter) Say(s string) { fmt.Println(lang.T(s)) }
 
 func (p *prompter) Ask(ctx context.Context, q string) (string, error) {
-	fmt.Print(q)
+	fmt.Print(lang.T(q))
 	return wait(ctx, func() (string, error) { return p.in.ReadString('\n') })
 }
 
@@ -261,7 +331,7 @@ func (p *prompter) AskSecret(ctx context.Context, q string) (string, error) {
 	if err != nil {
 		return "", errors.New("logging in needs a terminal")
 	}
-	fmt.Print(q)
+	fmt.Print(lang.T(q))
 	defer fmt.Println()
 	defer term.Restore(fd, state) // also when interrupted
 	return wait(ctx, func() (string, error) {

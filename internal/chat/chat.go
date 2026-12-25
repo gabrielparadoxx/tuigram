@@ -3,12 +3,15 @@ package chat
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
+
+	"tuigram/internal/lang"
 )
 
 type Kind int
@@ -25,21 +28,45 @@ const (
 // negative, and channels are -(channelBase + id).
 const channelBase int64 = 1_000_000_000_000
 
+// GroupID and ChannelID turn Telegram's IDs into ours, which are unique across
+// all kinds of chats. People keep theirs.
 func GroupID(id int64) int64   { return -id }
 func ChannelID(id int64) int64 { return -(channelBase + id) }
+
+// secretBase does the same for secret chats, whose own numbers have 32 bits.
+const secretBase int64 = 10_000_000_000_000_000
+
+// SecretID turns the number of a secret chat into ours.
+func SecretID(id int) int64 { return -secretBase + int64(id) }
+
+// SecretNumber is the way back. It returns false for all other chats.
+func SecretNumber(chatID int64) (int, bool) {
+	n := chatID + secretBase
+	return int(n), n == int64(int32(n))
+}
+
+// IsSecret reports whether a chat is encrypted from end to end.
+func IsSecret(chatID int64) bool {
+	_, ok := SecretNumber(chatID)
+	return ok
+}
 
 // OwnIDSpace reports whether a chat numbers its messages independently.
 // Users and basic groups share one sequence per account; channels do not.
 func OwnIDSpace(chatID int64) bool { return chatID < -channelBase }
 
 type Chat struct {
-	ID      int64
-	Name    string
-	Kind    Kind
-	Pinned  bool
-	Muted   bool
-	CanSend bool
-	Unread  int
+	ID   int64
+	Name string
+	// Username is without the @, empty if there is none.
+	Username string
+	Kind     Kind
+	Pinned   bool
+	Muted    bool
+	CanSend  bool
+	Unread   int
+	// Mentions is how many messages mention or answer us and weren't seen.
+	Mentions int
 	// ReadOutbox is the newest of our messages the other side has read.
 	ReadOutbox int
 	LastID     int
@@ -57,6 +84,47 @@ type Chat struct {
 	Forum bool
 	// Outside is set for public groups and channels we haven't joined.
 	Outside bool
+	// Contact is set for people in our contacts.
+	Contact bool
+	// Draft is an unsent text on the server, as ParseMarkdown reads it.
+	Draft string
+	// Secret is set for chats which are encrypted from end to end.
+	Secret *Secret
+}
+
+// SecretState is how far a secret chat got.
+type SecretState int
+
+const (
+	// SecretWaiting is for the other side to accept.
+	SecretWaiting SecretState = iota
+	// SecretAsked waits for us to accept.
+	SecretAsked
+	SecretReady
+	SecretEnded
+)
+
+// Span writes a time in the biggest unit which fits, such as 5s or 1w.
+func Span(seconds int) string {
+	for _, u := range []struct {
+		name string
+		n    int
+	}{{"w", 7 * 24 * 3600}, {"d", 24 * 3600}, {"h", 3600}, {"m", 60}} {
+		if seconds >= u.n && seconds%u.n == 0 {
+			return fmt.Sprint(seconds/u.n, u.name)
+		}
+	}
+	return fmt.Sprint(seconds, "s")
+}
+
+// Secret is what is special about a secret chat. It exists only on this device
+// and one of theirs.
+type Secret struct {
+	User  int64 // who it's with
+	State SecretState
+	// Timer is how many seconds messages stay after they were read, 0 for
+	// always.
+	Timer int
 }
 
 // Can reports whether we have a right as an admin.
@@ -95,8 +163,28 @@ type File struct {
 	Round bool
 	// Emoji is the one a sticker stands for.
 	Emoji string
+	// Private files must not be written to disk, other than where the person
+	// saves them.
+	Private bool
 	// Ref belongs to the backend.
 	Ref any
+}
+
+// WebPage is the preview of a link, which Telegram makes: we never load the
+// page ourselves.
+type WebPage struct {
+	ID  int64
+	URL string
+	// Site is the name of the website, or its address if it has none.
+	Site, Title, Text string
+	// Duration is the length of a video, in seconds.
+	Duration int
+	// Photo is a picture of the page, nil if there is none.
+	Photo *File
+	// Large puts the picture under the text, rather than small beside it.
+	Large bool
+	// Above shows the preview before the text of the message.
+	Above bool
 }
 
 // Playable reports whether we can play the file as sound.
@@ -139,23 +227,45 @@ type Message struct {
 	ChatID   int64
 	SenderID int64
 	Sender   string
-	Text     string
-	Entities []Entity
+	// SenderPhoto is the profile picture of the sender, 0 if none is known.
+	SenderPhoto int64
+	Text        string
+	Entities    []Entity
 	// Media is a short label such as "photo", empty for plain text.
 	Media string
 	File  *File
 	// Link is a web address, in lists of shared links.
 	Link    string
 	Forward string
-	ReplyTo int
-	Date    time.Time
-	Out     bool
-	Edited  bool
+	// ForwardChat is where a forwarded message came from, if it can be
+	// opened; ForwardMsg is the message there, for channels.
+	ForwardChat int64
+	ForwardMsg  int
+	ReplyTo     int
+	// Quoted is the part of that message it answers, on one line, if it's only one.
+	Quoted string
+	// ReplyChat is set if the message replies to one in another chat, which
+	// ReplyQuote describes.
+	ReplyChat  int64
+	ReplyQuote string
+	// Thread is the message a reply chain started at, in groups which aren't
+	// forums. Comments on a post have the group's copy of the post.
+	Thread int
+	// Comments is how many there are on a channel post, if it can have any.
+	Comments   int
+	CanComment bool
+	Date       time.Time
+	Out        bool
+	Edited     bool
 	// Service marks notices such as "joined the group".
 	Service bool
 	Pinned  bool
+	// Mention is set if it mentions or answers us and we haven't seen it.
+	Mention bool
 	// Pending marks a message which the server has not confirmed yet.
 	Pending bool
+	// Timer is how many seconds it stays after it was read, 0 for always.
+	Timer int
 
 	// Topic is the part of a forum it's in, 1 for "General".
 	Topic int
@@ -163,6 +273,12 @@ type Message struct {
 	Album int64
 	Poll  *Poll
 	Place *Place
+	// Reactions are in the order of the server. PartialReactions don't say
+	// which are ours.
+	Reactions        []Reaction
+	PartialReactions bool
+	// Web is the preview of a link in the text, nil if there is none.
+	Web *WebPage
 	// Buttons are rows of buttons from a bot. Keyboard is set if they aren't
 	// about this message, but answers for the person to send: only the newest
 	// ones count, until a message with EndKeyboard.
@@ -185,7 +301,7 @@ func (m Message) Preview(kind Kind) string {
 	case m.Service:
 		return m.Summary()
 	case m.Out:
-		return "You: " + m.Summary()
+		return lang.T("You") + ": " + m.Summary()
 	case kind == Group && m.Sender != "":
 		return m.Sender + ": " + m.Summary()
 	}
@@ -212,6 +328,12 @@ type (
 		ChatID int64
 		MaxID  int
 	}
+	// MentionsRead says that another device showed these messages, or played
+	// them. ChatID is 0 as in Deleted.
+	MentionsRead struct {
+		ChatID int64
+		IDs    []int
+	}
 	Connection struct{ Online bool }
 	// Typing says that someone is writing, or doing what Action says.
 	Typing struct {
@@ -230,27 +352,70 @@ type (
 		Poll    Poll
 		Partial bool
 	}
-	// ChatsChanged says to load the list again.
+	// ReactionsChanged has all reactions of a message. Partial ones don't say
+	// which are ours.
+	ReactionsChanged struct {
+		ChatID    int64
+		ID        int
+		Reactions []Reaction
+		Partial   bool
+	}
+	// Call says that someone is calling us. It can't be answered here.
+	Call struct {
+		ID    int64
+		From  Profile // only who it is, not all of it
+		Video bool
+	}
+	// CallEnded is also sent if another device answered.
+	CallEnded struct{ ID int64 }
+	// DraftChanged has what was written on another device but not sent, or
+	// nothing if it's gone.
+	DraftChanged struct {
+		ChatID int64
+		Text   string
+	}
+	// Notice is a problem to show which isn't about anything the person did.
+	Notice struct{ Text string }
+	// ChatsChanged says to load the list and the folders again.
 	ChatsChanged struct{}
 )
 
-func (NewMessage) event()    {}
-func (EditedMessage) event() {}
-func (Deleted) event()       {}
-func (ReadInbox) event()     {}
-func (ReadOutbox) event()    {}
-func (Connection) event()    {}
-func (Typing) event()        {}
-func (MuteChanged) event()   {}
-func (PollChanged) event()   {}
-func (ChatsChanged) event()  {}
+func (NewMessage) event()       {}
+func (EditedMessage) event()    {}
+func (Deleted) event()          {}
+func (ReadInbox) event()        {}
+func (ReadOutbox) event()       {}
+func (Connection) event()       {}
+func (Typing) event()           {}
+func (MuteChanged) event()      {}
+func (PollChanged) event()      {}
+func (ChatsChanged) event()     {}
+func (Call) event()             {}
+func (CallEnded) event()        {}
+func (DraftChanged) event()     {}
+func (ReactionsChanged) event() {}
+func (Notice) event()           {}
+func (MentionsRead) event()     {}
 
+// RingTime is how long a call rings at most.
+const RingTime = 90 * time.Second
+
+// Backend is everything the interface needs from Telegram. internal/telegram
+// implements it for real, internal/demo with made-up chats, and internal/cache
+// wraps either one. All methods but Self and Events may take a while.
 type Backend interface {
 	// Chats returns the newest chats, or the archived ones. Fewer than limit
 	// means that there are no more.
 	Chats(ctx context.Context, archived bool, limit int) ([]Chat, error)
 	// Chat returns a single chat, which may not be in the list.
 	Chat(ctx context.Context, id int64) (Chat, error)
+	// Folders returns the folders the person made in Telegram's apps.
+	Folders(ctx context.Context) ([]Folder, error)
+	// ChatsOf returns chats by their IDs, for those in folders which aren't
+	// among the newest. It leaves out what isn't available.
+	ChatsOf(ctx context.Context, ids []int64) ([]Chat, error)
+	// SaveDraft keeps an unsent text on the server. An empty one removes it.
+	SaveDraft(ctx context.Context, chatID int64, text string, ents []Entity) error
 	// History returns messages, oldest first.
 	History(ctx context.Context, q HistoryQuery) ([]Message, error)
 	// Search finds messages, newest first. A chat of 0 searches everywhere,
@@ -270,12 +435,28 @@ type Backend interface {
 	Press(ctx context.Context, chatID int64, id int, b Button) (Answer, error)
 	// StartBot sends the hidden start message of a link to a bot.
 	StartBot(ctx context.Context, id int64, start string) error
+	// Commands returns what the bots of a chat understand.
+	Commands(ctx context.Context, chatID int64) ([]Command, error)
+	// Mentions finds people in a chat by the start of a name. It also reports
+	// whether these are all there are, whatever the query.
+	Mentions(ctx context.Context, chatID int64, topic int, query string) ([]Member, bool, error)
+	// AskInline asks a bot for things to send. An offset of "" starts.
+	AskInline(ctx context.Context, chatID int64, bot, query, offset string) (Inline, error)
+	// SendInline sends one of the things a bot answered with.
+	SendInline(ctx context.Context, to Target, r InlineResult) (Message, error)
+	// Discussion returns the group with the comments on a channel post, and
+	// its copy of the post there. The comments are its thread.
+	Discussion(ctx context.Context, channelID int64, postID int) (Chat, Message, error)
+	// Decline ends a call which comes in.
+	Decline(ctx context.Context, callID int64) error
 	// SetTyping tells the others that we are writing.
 	SetTyping(ctx context.Context, to Target) error
 
 	// Scheduled returns our messages which are sent later.
 	Scheduled(ctx context.Context, chatID int64) ([]Message, error)
+	// SendScheduled sends some of them now.
 	SendScheduled(ctx context.Context, chatID int64, ids []int) error
+	// DeleteScheduled drops some of them.
 	DeleteScheduled(ctx context.Context, chatID int64, ids []int) error
 
 	// Mute turns notifications off until a time, or on with a zero time.
@@ -348,13 +529,38 @@ type Backend interface {
 	// DeleteChat removes the chat too, after leaving it if it's a group.
 	DeleteChat(ctx context.Context, chatID int64, everyone bool) error
 	Leave(ctx context.Context, chatID int64) error
+	// MarkRead tells the server that we saw everything up to maxID.
 	MarkRead(ctx context.Context, chatID int64, topic, maxID int) error
+	// NextMention returns the oldest unseen message after an ID which mentions
+	// or answers us, or false if there is none.
+	NextMention(ctx context.Context, chatID int64, after int) (Message, bool, error)
+	// ReadMentions tells the server that we saw such messages.
+	ReadMentions(ctx context.Context, chatID int64, ids []int) error
+	// Readers returns who saw a message of ours, the latest first.
+	Readers(ctx context.Context, chatID int64, id int) ([]Reader, error)
+
+	// StartSecret asks someone for a secret chat.
+	StartSecret(ctx context.Context, userID int64) (Chat, error)
+	AcceptSecret(ctx context.Context, chatID int64) error
+	// EndSecret declines a secret chat, or ends it but keeps the messages.
+	EndSecret(ctx context.Context, chatID int64) error
+	// SetSecretTimer changes how long new messages stay, for both sides.
+	SetSecretTimer(ctx context.Context, chatID int64, seconds int) error
+	// SecretKey returns what both sides can compare to be sure that nobody is
+	// in between: 36 bytes.
+	SecretKey(ctx context.Context, chatID int64) ([]byte, error)
+
+	// Events is where news arrives. Someone has to keep reading it.
 	Events() <-chan Event
 
 	Edit(ctx context.Context, chatID int64, id int, text string, ents []Entity) error
 	// Delete removes messages for us, or for everyone.
 	Delete(ctx context.Context, chatID int64, ids []int, everyone bool) error
 	Pin(ctx context.Context, chatID int64, id int, pin bool) error
+	// Reactions returns those which are allowed in a chat, none if they are off.
+	Reactions(ctx context.Context, chatID int64) ([]ReactionChoice, error)
+	// React changes our reaction to a message. An empty one removes it.
+	React(ctx context.Context, chatID int64, id int, emoji string) error
 
 	StickerSets(ctx context.Context) ([]StickerSet, error)
 	Stickers(ctx context.Context, set StickerSet) ([]File, error)

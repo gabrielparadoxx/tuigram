@@ -127,6 +127,7 @@ func (c *Client) fillIndex(ctx context.Context) error {
 	return nil
 }
 
+// FindStickers searches for single stickers.
 func (c *Client) FindStickers(ctx context.Context, q chat.StickerQuery) ([]chat.File, error) {
 	if !q.Mine {
 		return c.findAnywhere(ctx, q)
@@ -185,6 +186,7 @@ func (c *Client) findAnywhere(ctx context.Context, q chat.StickerQuery) ([]chat.
 	return nil, nil
 }
 
+// FindSets searches for packs. Without a query it returns trending ones.
 func (c *Client) FindSets(ctx context.Context, query string) ([]chat.StickerSet, error) {
 	var found []tg.StickerSetCoveredClass
 	if query == "" {
@@ -226,6 +228,7 @@ func setOf(d *tg.Document) tg.InputStickerSetClass {
 	return nil
 }
 
+// SetOf returns the pack a sticker is from.
 func (c *Client) SetOf(ctx context.Context, f chat.File) (chat.StickerSet, error) {
 	ref, _ := f.Ref.(fileRef)
 	if ref.doc == nil || setOf(ref.doc) == nil {
@@ -238,6 +241,7 @@ func (c *Client) SetOf(ctx context.Context, f chat.File) (chat.StickerSet, error
 	return stickerSet(full.Set, full.Set.InstalledDate != 0 && !full.Set.Archived), nil
 }
 
+// InstallSet adds a pack, or removes it.
 func (c *Client) InstallSet(ctx context.Context, set chat.StickerSet, add bool) error {
 	in, ok := set.Ref.(*tg.InputStickerSetID)
 	if !ok {
@@ -258,6 +262,7 @@ func (c *Client) InstallSet(ctx context.Context, set chat.StickerSet, add bool) 
 	return nil
 }
 
+// KeepSticker adds a sticker to the favorites, or removes it.
 func (c *Client) KeepSticker(ctx context.Context, f chat.File, keep bool) error {
 	return c.keep(ctx, f, func(d *tg.InputDocument) error {
 		_, err := c.api.MessagesFaveSticker(ctx, &tg.MessagesFaveStickerRequest{ID: d, Unfave: !keep})
@@ -265,6 +270,7 @@ func (c *Client) KeepSticker(ctx context.Context, f chat.File, keep bool) error 
 	})
 }
 
+// KeepGIF adds a GIF to the saved ones, or removes it.
 func (c *Client) KeepGIF(ctx context.Context, f chat.File, keep bool) error {
 	return c.keep(ctx, f, func(d *tg.InputDocument) error {
 		_, err := c.api.MessagesSaveGif(ctx, &tg.MessagesSaveGifRequest{ID: d, Unsave: !keep})

@@ -1,106 +1,278 @@
 # tuigram
 
-A keyboard-driven Telegram client for the terminal, written in Go with
-Bubble Tea and gotd.
+A mouse-friendly Telegram client for the terminal, with video, stickers, polls,
+bots and secret chats.
 
+- **Media in the chat:** photos, albums, stickers, GIFs, and videos with sound
+- **Keyboard or mouse:** short keys for everything common, and buttons, menus,
+  scroll bars and text selection for the mouse
+- **Notifications** with replies, also after you close the window
+- **Secret chats** with Telegram's end-to-end encryption, [new and not reviewed
+  by an expert](#secret-chats)
+- **Your terminal's colors,** dark or light, with an accent of your choice
+- **Sixteen languages:** English, Amharic, Arabic, Chinese, French, German,
+  Indonesian, Italian, Korean, Polish, Portuguese, Russian, Spanish, Turkish,
+  Ukrainian and Vietnamese
+
+It's written in Go with [Bubble Tea](https://charm.land) and
+[gotd](https://github.com/gotd/td). It is not an official Telegram app.
+
+## Try it
+
+You need Go 1.27.5 or newer. The demo has made-up chats and needs no account:
+
+    git clone https://github.com/gabrielparadoxx/tuigram.git
+    cd tuigram
     go build -o tuigram .
-    ./tuigram -demo     # try it with made-up chats
-    ./tuigram           # log in and use your own account
-    ./tuigram -stop     # stop the part which runs in the background
-    ./tuigram -logout   # end the session and delete it
+    ./tuigram -demo
 
-The first start asks for an `api_id` and `api_hash`, which you get at
-https://my.telegram.org under "API development tools", then for your phone
-number and login code. Sound needs `mpv`, voice recording needs `ffmpeg`, and
-attaching copied pictures needs `wl-paste`, and picking files in a window
-(`ctrl+o` twice) needs `zenity` or `kdialog`. Press `?` inside the app for all keys.
+## Log in
 
-## Files
+1. Get an `api_id` and `api_hash` at https://my.telegram.org, under
+   "API development tools".
+2. Run `./tuigram` and enter them.
+3. Enter your phone number and the login code, or press only enter and scan a QR
+   code with your phone.
+4. Enter your two-step verification password, if you have one.
 
-- `~/.config/tuigram/config.toml`: the API details and settings
-- `~/.cache/tuigram/media`: photos, GIFs, sounds and videos you have seen, up to
-  500 MB. Clear it or change its size in the settings (`,`).
-- `~/.local/share/tuigram/session.json`: the login. **Anyone who has this file
-  can use your account.** Don't share, sync or commit it.
-- `~/.local/share/tuigram/background.log`: problems of the background part
-- `~/.config/systemd/user/tuigram.service`: only if it starts at login
+`./tuigram -logout` ends the session, and deletes it and the cached media. **It also
+deletes your secret chats,** which exist nowhere else on your side.
 
-## Works now
+## Requirements
 
-- Chat list with folders, search and profile pictures
-- Text, replies, editing, deleting, pinning, read ticks, unread counts, and who
-  is typing
-- Bold, italic, struck, code, quotes, hidden text and links, shown and written
-  (`**bold**`, `__italic__`, `~~struck~~`, `||hidden||`, `[text](link)`)
-- Blocks of code, copied with a click
-- Forwarding one or several messages (`f`, `v` marks them), also without the
+tuigram is made for and used on Linux. It also compiles for macOS and FreeBSD,
+but nobody has tested it there. It doesn't compile for Windows yet.
+
+These programs are optional:
+
+| Program | Needed for |
+| --- | --- |
+| `mpv` | Sound, and videos in their own window |
+| `ffmpeg` (with `ffprobe`) | Videos, moving GIFs and stickers, recording voice messages |
+| `wl-paste` | Attaching a copied picture (Wayland) |
+| `zenity` or `kdialog` | Picking files in a window |
+| A keyring, such as GNOME Keyring, KWallet or KeePassXC | [Secret chats](#secret-chats) |
+
+To install the two for sound and video:
+
+    sudo dnf install mpv ffmpeg      # Fedora, with RPM Fusion turned on
+    sudo apt install mpv ffmpeg      # Debian, Ubuntu
+    sudo pacman -S mpv ffmpeg        # Arch
+    brew install mpv ffmpeg          # macOS
+
+Fedora's own `ffmpeg-free` leaves out some formats, so some videos may not play.
+
+**Pictures** use the kitty graphics protocol or sixel, and colored blocks
+elsewhere. If they look wrong, start with `-images blocks`.
+
+**Icons** need a [Nerd Font](https://www.nerdfonts.com), which kitty includes. If
+you see boxes, start with `-plain-icons`.
+
+## Features
+
+**Messages**
+- Reply (also to just a part), edit, delete, pin and forward, with or without the
   sender's name
-- Searching a chat or all of them (`ctrl+f`), and jumping to what was found
-- Bots: their buttons and keyboards, links and answers
-- Polls: voting, results, making polls and quizzes
-- Sending without a sound or later, and what is waiting to be sent (`ctrl+t`)
-- Several files at once, as an album
-- Archived chats (`6`, `A` archives), muting (`M`), all chats however many
-- Forum topics (`t`)
-- Finding people, groups and channels, joining with links, new groups and
-  channels (`n`)
-- Locations and round video messages from others
-- Desktop notifications with the photo of the chat: click to open it, reply right
-  there (if your desktop has reply boxes), or mark as read. They can hide the
-  text or be off (settings, `,`)
-- Going on in the background after closing the window, or from login on, for
-  notifications. A paper plane in the tray of your bar shows it: click to open
-  tuigram, right click to quit, and a dot says that something is new
-- Photos, stickers and GIFs in the chat, enlarged with `o`
-- Videos play in the app with sound, starting while they load; `w` moves them to
-  an mpv window. Only the parts which are watched are downloaded.
-  mp4 files are sent as videos
-- Voice messages and music, and recording voice messages
-- A player for sounds which stays on screen: pause, skip, click the line to seek,
-  speed and volume, also by keyboard while writing (`alt+p`, `alt+,` `alt+.`,
-  `alt+s`, `alt+-` `alt+=`, `alt+x`)
-- Sending photos and files, emojis, stickers and saved GIFs
-- Sticker packs: trending, search, adding and removing; favorite stickers; search
-  in your stickers; suggestions when the text is a single emoji
-- Profiles with shared photos, videos, files, links and voice messages, groups in
-  common, and adding, editing, sharing, deleting and blocking contacts
-- Browsing all profile photos (`←` `→`), changing your own photo, name, bio,
-  username and birthday (`P`), and the photos of groups and channels you run
-- Scroll bars to drag on every list, and key hints which can be clicked
-- A folder of your choice for saved files, or another one for a single file
-- Clearing and deleting chats, leaving groups, from the profile (right click
-  on a chat, or `p`)
-- Member lists with admins and their titles
-- Admin tasks: rights, titles, mute, remove, ban, invite links, name,
-  description and slow mode
-- Mouse: buttons next to the text field, `«` and `☰` for the sidebar, the
-  folders heading unfolds (it starts folded), right click on a message shows what you can do
+- Bold, italic, struck, code, quotes, hidden text and links
+- Mentions, read ticks, and who is typing
+- Send later, when someone is online, or without a sound
+- Reactions: see them, add yours, take it back
+- Jump through the messages that mention or answer you
+- See who has read your message, and when
+- Polls and quizzes: make them, vote, see the results
+- Search in one chat or all of them
+- Link previews made by Telegram, so the websites never see you
 
-Colors come from the terminal: its palette, background, text and cursor color.
-The cursor color is used as the accent. Pictures use the terminal's graphics
-support; if they look wrong, try `-images blocks`.
+**Media**
+- Videos play while they load, in the app or in an mpv window
+- Round video messages play in their circle
+- Voice messages: play and record
+- A music player with next and previous song, seeking, speed and volume
+- Files and albums, and GIF search
+- Sticker packs, favorites, search and suggestions
 
-The icons need a Nerd Font, which kitty includes. Elsewhere, if you see boxes,
-start with `-plain-icons`.
+**Chats**
+- Groups, channels, forum topics, and comments on channel posts
+- Your folders from Telegram, and lists for unread, people, groups, channels and
+  archived chats
+- Unsent texts are synced with your other devices
+- Find people and public chats, join with links, create groups and channels
+- Bots: commands, buttons, keyboards, and searching with them (`@gif cats`)
+- Profiles with shared media, contacts, blocking, and editing your own profile
+- Admin tools: members, rights, titles, mute, ban, invite links, slow mode
 
-GIFs play for at least ten seconds, only while visible and while the window has
-the focus. `a` turns them off.
+**Secret chats**
+- Telegram's own end-to-end encrypted chats, meant to work with the phone apps:
+  text, photos, videos, files, voice messages and self-deleting messages
+- See [Secret chats](#secret-chats) for what they need and don't do
 
-## Not yet
+**Desktop**
+- Notifications with a photo: open, reply (if your desktop has reply boxes) or
+  mark as read
+- A tray icon while tuigram goes on in the background
+- Shows who is calling, so that you can decline. Answering needs your phone
 
-- Animated stickers in Telegram's vector format (.tgs) show as a still picture;
-  video stickers move
-- Reactions, and your own folders from Telegram
-- Sending locations and round video messages
-- Bot buttons which open a web app, pay, log in or use inline bots
-- Secret chats and calls
+## Keys
 
-## Development
+Press `?` in the app for all of them. In secret chats, some do nothing.
 
-    go test ./...
+| Key | What it does |
+| --- | --- |
+| `tab` | Next area |
+| `ctrl+k` | Jump to a chat |
+| `1`–`9`, `F` | Switch the folder, or pick one from a list |
+| `n` | New chat or secret chat, or open a link |
+| `j` `k` | Move |
+| `i` | Write |
+| `r` `e` `f` `d` `y` | Reply, edit, forward, delete, copy |
+| `+` | React, or click on a reaction to add the same one |
+| `@` | Go to the next message that mentions you, or click on `@` |
+| `S` | See who has read your message, or click on its `✓✓` |
+| `p` | Profile of the chat, or the menu of a secret chat |
+| `m` or right click | Everything you can do with a message |
+| `o` | Open a photo, video, link or poll |
+| `/` | Find a chat, or search the open one |
+| `ctrl+o` | Attach a file |
+| `ctrl+e` `ctrl+s` | Emojis and GIFs, stickers |
+| `ctrl+r` | Record a voice message (while writing) |
+| `ctrl+t` | Send later or quietly, make a poll; in a secret chat its menu |
+| `,` | Settings |
+| `ctrl+q` | Quit |
 
-`internal/chat` has the shared types, `internal/telegram` talks to Telegram,
-`internal/notify` shows notifications and `internal/background` does so without
-a window, `internal/cache` keeps media on disk, `internal/photo` prepares profile photos,
-`internal/audio` and `internal/video` run mpv and ffmpeg, `internal/stream`
-feeds them files which are still loading, `internal/demo` is the fake account and `internal/ui` is the interface.
+## Settings
+
+Change them in the app with `,`, or in `~/.config/tuigram/config.toml`:
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| **General** | | |
+| `language` | `en`, `am`, `ar`, `de`, `es`, `fr`, `id`, `it`, `ko`, `pl`, `pt`, `ru`, `tr`, `uk`, `vi` or `zh` | that of the system |
+| `accent` | A name like `purple`, a code like `"#cba6f7"`, or `terminal` for its cursor color | `purple` |
+| **Chats** | | |
+| `link_previews` | `full`, `text` or `off` | `full` |
+| `sync_drafts` | `false` keeps unsent texts on this computer | `true` |
+| **Desktop** | | |
+| `notifications` | `full`, `names` (only who wrote) or `off` | `full` |
+| `background` | `quit` (go on after closing), `login` (always, from login) or `off` | `quit` |
+| **Files and storage** | | |
+| `save_to` | Folder for saved files | Your downloads folder |
+| `cache_mb` | Size of the media cache on disk, `0` turns it off | `500` |
+| `memory_mb` | How much of it is also kept in memory | `32` |
+
+By default, tuigram goes on in the background after you close it, to show
+notifications. `./tuigram -stop` stops it, and `background = "off"` turns this off.
+
+### Changing keys
+
+Only in `config.toml`, at the end of the file: the usual key, then the one to press
+instead. Restart tuigram afterwards.
+
+    [keys]
+    "ctrl+k" = "ctrl+g"
+    "j" = "n"
+    "n" = "j"
+    "?" = "f1"
+
+- A key moves everywhere at once, and nothing is left on the old one. If the new
+  key already did something, move that too, like `j` and `n` here.
+- Letters, signs, and those with `ctrl+` or `alt+` can be moved, also to `f1`–`f12`.
+  Keys like `enter`, `esc` and the arrows stay.
+- The help (`?`) and the hints at the bottom show your keys. Some other texts still
+  name the usual ones.
+
+### Using a proxy
+
+Only in `config.toml`, above `[keys]`. It can be a SOCKS5 address, or a proxy link
+from Telegram:
+
+    proxy = "socks5://name:password@example.com:1080"
+    proxy = "https://t.me/proxy?server=example.com&port=443&secret=…"
+
+All connections to Telegram use it, also in the background. If the address has a
+mistake, tuigram doesn't start, rather than connecting without the proxy. Links you
+open in the browser don't use it. Whoever runs a proxy can't read your messages, but
+sees your IP address and that you use Telegram.
+
+## Secret chats
+
+Start one from someone's profile (`p`), or with a contact from the menu for new
+chats (`n`). They have to accept it. In a secret chat, `p` or a click on the name at
+the top opens its menu, with the key, the timer for messages which delete
+themselves, and more.
+
+- **They live on this computer only.** Your phone and other computers don't show
+  them, and nobody can bring them back if the files or the key in your keyring are
+  lost.
+- **Compare the key.** Pick "compare the key…" and hold it against "Encryption
+  key" in their app. If both are the same, nobody is in between.
+- **Ending one** removes it and its messages from your list. If they end it, it
+  stays readable until you delete it.
+- **You need a keyring.** In KeePassXC, turn on its Secret Service. It holds the key which locks the messages on your
+  disk. Without one, secret chats stay off.
+- **Notifications** say neither who wrote nor what.
+- **Videos** load completely before they play.
+
+> The encryption follows Telegram's public description, but no expert has
+> reviewed this code. Don't bet your safety on it.
+
+## Not supported yet
+
+- **Some reactions:** paid ones and emojis from packs are shown (as `⭐` and `◈`),
+  but can't be added
+- **Changing your folders:** make and edit them in Telegram's apps
+- **Drafts in topics and comments:** kept until you quit, but not synced
+- **In secret chats:** sending stickers and GIFs, reactions, edits, forwarding.
+  Stickers you get show as text
+- **Calls:** you can only decline them
+- **Stories**
+- **Sending** locations and round video messages
+- **Animated stickers** (.tgs) show as a still picture; video stickers move
+- **Some bot buttons:** web apps, payments, logging in, starting a search
+- **Several accounts**
+- **Windows, and ready-made packages**
+
+## Your data
+
+| Where | What |
+| --- | --- |
+| `~/.local/share/tuigram/session.json` | Your login |
+| `~/.local/share/tuigram/background.log` | Problems of the background part |
+| `~/.local/share/tuigram/secret/` | Your secret chats, locked with a key in your keyring |
+| `~/.config/tuigram/config.toml` | API details and settings |
+| `~/.cache/tuigram/` | Media you have seen, and temporary files |
+| `/dev/shm/tuigram-…` | Files from secret chats while tuigram is open, in memory only. macOS has no such folder, so there they are with the other temporary files |
+| `~/.config/systemd/user/tuigram.service` | Only if it starts at login |
+
+**Anyone who has `session.json` can use your account.** Don't share, sync or
+commit it.
+
+## Problems
+
+**Letters show as `▯`:** no font on your computer has them. For rare writing
+systems, install more fonts, such as all of Noto (about 400 MB) on Fedora:
+
+    sudo dnf install google-noto-fonts-all
+
+**GIFs stop moving:** they play for at least ten seconds, and only while visible
+and while the window has the focus. `a` turns them off or on.
+
+## Languages
+
+tuigram follows the language of your system. To choose another one, press `,`
+and pick *language*. Messages are never translated.
+
+- The translations haven't been checked by native speakers yet. They are in
+  `internal/lang`, one line for each text, and corrections are welcome.
+- Arabic has to be chosen by hand, because many terminals can't write from right
+  to left and show it backwards.
+- Times and dates you type stay in English, like `tomorrow 9:00` or `7 March`.
+  So do some rare errors, those from Telegram itself, and `tuigram -help`.
+
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is laid out, how to run
+the tests, and how to add a feature.
+
+## License
+
+[MIT](LICENSE)

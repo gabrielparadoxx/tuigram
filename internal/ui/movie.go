@@ -32,6 +32,9 @@ const (
 type movie struct {
 	msg    chat.Message
 	cancel context.CancelFunc // for loading
+	// inline is set for a round video, which plays in its place in the chat.
+	inline bool
+	ring   *ring // for drawing it
 
 	// These are set once it's loaded.
 	file *stream.File
@@ -87,16 +90,23 @@ func (m *Model) watch(msg chat.Message) tea.Cmd {
 	if msg.File.Container == "" || msg.File.Size == 0 {
 		return m.watchOutside(msg, 0)
 	}
+	return m.startMovie(msg, false)
+}
+
+// startMovie plays a video in the viewer, or in its place in the chat.
+func (m *Model) startMovie(msg chat.Message, inline bool) tea.Cmd {
 	m.stopSound()
 	path, err := m.temp("video")
 	if err != nil {
-		return m.fail("Couldn't play this", err)
+		return m.fail(tr("Couldn't play this"), err)
 	}
 	ctx, cancel := context.WithCancel(m.ctx)
-	mv := &movie{msg: msg, cancel: cancel}
+	mv := &movie{msg: msg, cancel: cancel, inline: inline}
 	p := &playing{msgID: msg.ID, chatID: msg.ChatID, name: msg.Sender, movie: mv, speed: m.sound.Speed}
 	p.state.Duration = float64(msg.File.Duration)
-	m.viewer = &msg
+	if !inline {
+		m.viewer = &msg
+	}
 	m.setPlay(p)
 	set := m.sound
 	return func() tea.Msg {
@@ -144,7 +154,7 @@ func (m *Model) watchOutside(msg chat.Message, from float64) tea.Cmd {
 	}
 	path, err := m.temp("video")
 	if err != nil {
-		return m.fail("Couldn't play this", err)
+		return m.fail(tr("Couldn't play this"), err)
 	}
 	return func() tea.Msg {
 		file, err := m.stream(msg, path)
@@ -152,7 +162,7 @@ func (m *Model) watchOutside(msg chat.Message, from float64) tea.Cmd {
 			defer file.Close()
 			err = audio.WatchStream(m.ctx, audio.Stream{URL: file.URL, Container: msg.File.Container}, msg.Sender, from)
 		}
-		return doneMsg{problem: "Couldn't play this", err: err}
+		return doneMsg{problem: tr("Couldn't play this"), err: err}
 	}
 }
 
@@ -169,6 +179,9 @@ func (m *Model) moveOutside() tea.Cmd {
 
 // movieBox is the size of the video in cells.
 func (m *Model) movieBox(mv *movie) (cols, rows int) {
+	if mv.inline {
+		return m.roundBox(mv)
+	}
 	w, h := mv.msg.File.W, mv.msg.File.H
 	if mv.info.W > 0 {
 		w, h = mv.info.W, mv.info.H
@@ -196,7 +209,7 @@ func (m *Model) project() tea.Cmd {
 	if p == nil || p.movie == nil {
 		return nil
 	}
-	if !m.inViewer() { // it was closed, in one way or another
+	if !m.inViewer() && !m.inPlace() { // it was closed, in one way or another
 		m.stopSound()
 		return nil
 	}
@@ -221,7 +234,7 @@ func (m *Model) project() tea.Cmd {
 		mv.dec, err = video.Decode(m.ctx, mv.src, p.now(), cols*m.cell.w, rows*m.cell.h, m.movieRate(mv))
 		if err != nil {
 			m.stopSound()
-			return m.fail("Couldn't play this", err)
+			return m.fail(tr("Couldn't play this"), err)
 		}
 	}
 	if mv.dec != nil && !mv.stale {
@@ -230,6 +243,9 @@ func (m *Model) project() tea.Cmd {
 			pos += 1 / float64(m.movieRate(mv)) // any first picture will do
 		}
 		if img := mv.dec.Take(pos); img != nil {
+			if mv.inline {
+				img = mv.rounded(img, pos/max(1, p.state.Duration))
+			}
 			mv.img, mv.waiting = img, false
 			mv.shown++
 		}

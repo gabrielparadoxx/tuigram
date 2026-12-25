@@ -78,3 +78,23 @@ func TestSourcesAreLimited(t *testing.T) {
 		t.Error("accepted a playlist")
 	}
 }
+
+func TestFirst(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v.mp4")
+	// Red first, then blue.
+	if out, err := exec.Command("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=red:s=96x96:r=10:d=2,drawbox=t=fill:c=blue:enable='gte(t,1)'",
+		"-c:v", "mpeg4", path).CombinedOutput(); err != nil {
+		t.Skip(string(out))
+	}
+	data, _ := os.ReadFile(path)
+	img, err := First(t.Context(), Source{served(t, data), "mp4"}, 32, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := img.RGBAAt(16, 16); c.R < 200 || c.B > 60 || img.Bounds().Dx() != 32 {
+		t.Errorf("%v %v", c, img.Bounds())
+	}
+	if _, err := First(t.Context(), Source{"file:///etc/passwd", "mp4"}, 32, 32); err == nil {
+		t.Error("only our own server may be read")
+	}
+}

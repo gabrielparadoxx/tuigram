@@ -9,6 +9,8 @@ import (
 	"sync"
 
 	"github.com/godbus/dbus/v5"
+
+	"tuigram/internal/lang"
 )
 
 const (
@@ -110,12 +112,12 @@ func argb(img *image.NRGBA) pixmap {
 }
 
 func tip(unread int) tooltip {
-	t := tooltip{Title: "tuigram", Pictures: []pixmap{}, Text: "No new messages"}
+	t := tooltip{Title: "tuigram", Pictures: []pixmap{}, Text: lang.T("No new messages")}
 	switch {
 	case unread == 1:
-		t.Text = "New messages in 1 chat"
+		t.Text = lang.T("New messages in 1 chat")
 	case unread > 1:
-		t.Text = fmt.Sprintf("New messages in %d chats", unread)
+		t.Text = lang.F("New messages in %d chats", unread)
 	}
 	return t
 }
@@ -229,11 +231,11 @@ func describe(id int32) map[string]dbus.Variant {
 	case 0:
 		return map[string]dbus.Variant{"children-display": dbus.MakeVariant("submenu")}
 	case menuOpen:
-		return label("Open tuigram")
+		return label(lang.T("Open tuigram"))
 	case menuLine:
 		return map[string]dbus.Variant{"type": dbus.MakeVariant("separator")}
 	case menuQuit:
-		return label("Quit")
+		return label(lang.T("Quit"))
 	}
 	return map[string]dbus.Variant{}
 }

@@ -10,7 +10,7 @@ import (
 )
 
 var sharedCounts = map[chat.SharedKind]int{chat.SavedMessages: 2, chat.Photos: 130, chat.Videos: 9, chat.Files: 4,
-	chat.Music: 1, chat.Links: 12, chat.Voices: 25, chat.GIFs: 3}
+	chat.Music: 5, chat.Links: 12, chat.Voices: 25, chat.GIFs: 3}
 
 func (b *Backend) SharedCounts(context.Context, int64) (map[chat.SharedKind]int, error) {
 	return sharedCounts, nil
@@ -34,7 +34,10 @@ func (b *Backend) Shared(_ context.Context, id int64, kind chat.SharedKind, befo
 			m.Media, m.File = "GIF", gifFile(key)
 		case chat.Files:
 			m.Media, m.File = "file", &chat.File{Kind: chat.Document, Key: key, Name: key + ".pdf", Size: int64(n) * 700_000}
-		case chat.Music, chat.Voices:
+		case chat.Music:
+			name := fmt.Sprintf("Album %d - Song %d.wav", (n+1)/2, n)
+			m.Media, m.File = "audio 0:03", &chat.File{Kind: chat.Audio, Key: key, Duration: 3, Name: name}
+		case chat.Voices:
 			m.Media, m.File = "voice 0:03", &chat.File{Kind: chat.Voice, Key: key, Duration: 3, Name: key + ".wav", Wave: wave()}
 		case chat.Links:
 			m.Link = fmt.Sprintf("https://example.com/page/%d", n)

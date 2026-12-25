@@ -31,7 +31,7 @@ func (f fakeServer) Invoke(_ context.Context, in bin.Encoder, out bin.Decoder) e
 }
 
 func client(f fakeServer) *Client {
-	c := New(1, "x", "unused")
+	c := New(1, "x", "unused", nil)
 	c.api = tg.NewClient(f)
 	c.selfID = 1
 	return c
@@ -123,5 +123,21 @@ func TestPartialRecordsKeepTheAccessHash(t *testing.T) {
 	c.remember(tg.EntitiesFrom([]tg.UserClass{&tg.User{ID: 5, Min: true, AccessHash: 1, FirstName: "Hana"}}, nil))
 	if p, _ := c.peer(5); p.input == nil || p.input.(*tg.InputPeerUser).AccessHash != 55 {
 		t.Errorf("%+v", p)
+	}
+}
+
+func TestReplyToAPart(t *testing.T) {
+	q := &chat.Excerpt{Text: "bold code", At: 4, Entities: []chat.Entity{{Style: chat.Bold, From: 0, To: 4}, {Style: chat.Code, From: 5, To: 9}}}
+	r := (&Client{}).replyTo(chat.Target{ReplyTo: 3, Quote: q}).(*tg.InputReplyToMessage)
+	if r.ReplyToMsgID != 3 || r.QuoteText != "bold code" || r.QuoteOffset != 4 || len(r.QuoteEntities) != 1 {
+		t.Errorf("%+v", r)
+	}
+	var b bin.Buffer
+	var back tg.InputReplyToMessage
+	if err := r.Encode(&b); err != nil {
+		t.Fatal(err)
+	}
+	if err := back.Decode(&b); err != nil || back.QuoteText != "bold code" || back.QuoteOffset != 4 || len(back.QuoteEntities) != 1 {
+		t.Errorf("%+v %v", back, err)
 	}
 }

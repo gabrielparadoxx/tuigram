@@ -1,4 +1,4 @@
-// Package photo prepares pictures to be used as profile photos.
+// Package photo prepares pictures to be sent or used as profile photos.
 package photo
 
 import (
@@ -21,36 +21,84 @@ import (
 const (
 	minSide   = 160 // Telegram refuses smaller ones
 	maxSide   = 1280
-	maxPixels = 100_000_000
+	maxPixels = 100_000_000 // for our own files
 	maxBytes  = 50 << 20
 )
+
+// load reads one of our own pictures, and what the file says about it.
+func load(path string) (raw []byte, conf image.Config, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, conf, err
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil {
+		return nil, conf, err
+	} else if !info.Mode().IsRegular() {
+		return nil, conf, errors.New("that isn't a file")
+	}
+	raw, err = io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, conf, err
+	}
+	if len(raw) > maxBytes {
+		return nil, conf, errors.New("the picture is too big")
+	}
+	conf, _, err = image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil {
+		return nil, conf, errors.New("this isn't a JPEG, PNG, WebP or GIF picture")
+	}
+	if conf.Width <= 0 || conf.Height <= 0 || conf.Width > maxPixels/conf.Height {
+		return nil, conf, errors.New("the picture is too big")
+	}
+	return raw, conf, nil
+}
+
+// JPEG is an encoded picture.
+type JPEG struct {
+	Data []byte
+	W, H int
+}
+
+// ToSend makes a picture ready to be sent without Telegram's help, with a tiny
+// one to show until it's there. Like Square it keeps nothing else.
+func ToSend(path string) (full, tiny JPEG, err error) {
+	raw, _, err := load(path)
+	if err != nil {
+		return full, tiny, err
+	}
+	src, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return full, tiny, err
+	}
+	encode := func(src image.Image, side, quality, how int) (JPEG, *image.RGBA, error) {
+		b := src.Bounds()
+		w, h := b.Dx(), b.Dy()
+		if long := max(w, h); long > side {
+			w, h = max(1, w*side/long), max(1, h*side/long)
+		}
+		out := image.NewRGBA(image.Rect(0, 0, w, h))
+		draw.Draw(out, out.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+		draw.CatmullRom.Scale(out, out.Bounds(), src, b, draw.Over, nil)
+		out = turn(out, how)
+		var buf bytes.Buffer
+		err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: quality})
+		return JPEG{buf.Bytes(), out.Rect.Dx(), out.Rect.Dy()}, out, err
+	}
+	full, img, err := encode(src, maxSide, 87, orientation(raw))
+	if err != nil {
+		return full, tiny, err
+	}
+	tiny, _, err = encode(img, 90, 60, 1)
+	return full, tiny, err
+}
 
 // Square returns the middle of a picture as a JPEG. Nothing else from the file
 // is kept, such as the place where it was taken.
 func Square(path string) ([]byte, error) {
-	f, err := os.Open(path)
+	raw, conf, err := load(path)
 	if err != nil {
 		return nil, err
-	}
-	defer f.Close()
-	if info, err := f.Stat(); err != nil {
-		return nil, err
-	} else if !info.Mode().IsRegular() {
-		return nil, errors.New("that isn't a file")
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(raw) > maxBytes {
-		return nil, errors.New("the picture is too big")
-	}
-	conf, _, err := image.DecodeConfig(bytes.NewReader(raw))
-	if err != nil {
-		return nil, errors.New("this isn't a JPEG, PNG, WebP or GIF picture")
-	}
-	if conf.Width <= 0 || conf.Height <= 0 || conf.Width > maxPixels/conf.Height {
-		return nil, errors.New("the picture is too big")
 	}
 	side := min(conf.Width, conf.Height)
 	if side < minSide {
@@ -72,31 +120,34 @@ func Square(path string) ([]byte, error) {
 	return buf.Bytes(), err
 }
 
-// turn applies an EXIF orientation to a square picture.
+// turn applies an EXIF orientation to a picture.
 func turn(src *image.RGBA, how int) *image.RGBA {
 	if how < 2 || how > 8 {
 		return src
 	}
-	n := src.Rect.Dx()
+	w, h := src.Rect.Dx(), src.Rect.Dy()
 	out := image.NewRGBA(src.Rect)
-	for y := range n {
-		for x := range n {
+	if how >= 5 {
+		out = image.NewRGBA(image.Rect(0, 0, h, w))
+	}
+	for y := range out.Rect.Dy() {
+		for x := range out.Rect.Dx() {
 			u, v := x, y // where the pixel comes from
 			switch how {
 			case 2:
-				u = n - 1 - x
+				u = w - 1 - x
 			case 3:
-				u, v = n-1-x, n-1-y
+				u, v = w-1-x, h-1-y
 			case 4:
-				v = n - 1 - y
+				v = h - 1 - y
 			case 5:
 				u, v = y, x
 			case 6:
-				u, v = y, n-1-x
+				u, v = y, h-1-x
 			case 7:
-				u, v = n-1-y, n-1-x
+				u, v = w-1-y, h-1-x
 			case 8:
-				u, v = n-1-y, x
+				u, v = w-1-y, x
 			}
 			out.SetRGBA(x, y, src.RGBAAt(u, v))
 		}

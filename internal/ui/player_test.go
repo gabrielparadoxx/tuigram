@@ -61,14 +61,19 @@ func TestPlayerButtons(t *testing.T) {
 	if p.state.Paused {
 		t.Error("still paused")
 	}
-	hit(t, m, icons.forward)
+	m.Update(tea.KeyPressMsg{Code: '.', Mod: tea.ModAlt})
 	if p.state.Pos != 25 {
 		t.Error("forward", p.state.Pos)
 	}
-	hit(t, m, icons.back)
+	m.Update(tea.KeyPressMsg{Code: ',', Mod: tea.ModAlt})
 	if p.state.Pos != 20 {
 		t.Error("back", p.state.Pos)
 	}
+	hit(t, m, icons.previous) // well into it, so it starts over
+	if p.state.Pos != 0 {
+		t.Error("previous", p.state.Pos)
+	}
+	p.state.Pos = 20
 	hit(t, m, "━")
 	if p.state.Pos != 0 {
 		t.Error("click on the progress", p.state.Pos)

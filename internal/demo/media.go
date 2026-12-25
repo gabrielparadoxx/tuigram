@@ -41,6 +41,12 @@ func (b *Backend) Image(_ context.Context, m chat.Message, large bool) ([]byte, 
 	if id := photoID(m); id != 0 {
 		return b.portrait(id)
 	}
+	if m.File != nil && strings.HasPrefix(m.File.Key, "web") {
+		return picture(m.File.W/2, m.File.H/2, float64(len(m.File.Key)+int(m.File.Key[3]))), nil
+	}
+	if m.Album != 0 {
+		return picture(m.File.W, m.File.H, float64(m.ID%7)), nil
+	}
 	return picture(800, 500, 1), nil
 }
 
@@ -148,6 +154,14 @@ func (b *Backend) Profile(_ context.Context, id int64) (chat.Profile, error) {
 			}
 			return p, nil
 		}
+	}
+	for _, c := range b.strangersList() {
+		if c.ID == id {
+			return chat.Profile{ID: id, Name: c.Name, Username: c.Username, Kind: c.Kind, PhotoID: c.PhotoID, Status: "last seen recently"}, nil
+		}
+	}
+	if id == saron {
+		return chat.Profile{ID: id, Name: "Saron", Status: "online"}, nil
 	}
 	return chat.Profile{ID: id, Name: "Someone", Username: "someone", Status: "last seen recently"}, nil
 }

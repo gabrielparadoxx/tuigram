@@ -4,12 +4,12 @@ import (
 	"context"
 	"fmt"
 	"image"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
 	"tuigram/internal/chat"
+	"tuigram/internal/lang"
 )
 
 const sharedPage = 60
@@ -130,7 +130,7 @@ func (m *Model) keyShared(k tea.KeyPressMsg) tea.Cmd {
 				text = v.list[v.cursor].Text
 			}
 			if text != "" {
-				return tea.Batch(tea.SetClipboard(text), m.say("Copied", false))
+				return tea.Batch(tea.SetClipboard(text), m.say(tr("Copied"), false))
 			}
 		}
 	}
@@ -152,8 +152,8 @@ func (m *Model) takeShared(i int) tea.Cmd {
 		return m.openFile(msg)
 	}
 	return m.showMenu(msg.Sender, msg.Text,
-		menuItem{label: "copy text", run: func() tea.Cmd { return tea.Batch(tea.SetClipboard(msg.Text), m.say("Copied", false)) }},
-		menuItem{label: "close"})
+		menuItem{label: tr("copy text"), run: func() tea.Cmd { return tea.Batch(tea.SetClipboard(msg.Text), m.say(tr("Copied"), false)) }},
+		menuItem{label: tr("close")})
 }
 
 // nextShared shows the neighbor of an enlarged picture.
@@ -198,7 +198,7 @@ func (m *Model) sharedPane(width, height int) []string {
 				case l == h-1:
 					text = sDim.Render(pictureLabel(msg))
 				case l == 0 && !msg.File.HasPicture():
-					text = sDim.Render("no preview")
+					text = sDim.Render(tr("no preview"))
 				}
 				lines[l] += style.Render(pad(cut(" "+text, w), w))
 				m.zone(x+c*w, 1+(r-v.top)*h+l, w, func() tea.Cmd { return m.takeShared(i) })
@@ -208,15 +208,15 @@ func (m *Model) sharedPane(width, height int) []string {
 	}
 	switch {
 	case v.err != nil:
-		rows = append(rows, sRed.Render(cut(" "+chat.CleanLine(v.err.Error()), width-4)))
+		rows = append(rows, sRed.Render(cut(" "+chat.CleanLine(tr(v.err.Error())), width-4)))
 	case v.loading && len(v.list) == 0:
-		rows = append(rows, sDim.Render(" loading…"))
+		rows = append(rows, sDim.Render(tr(" loading…")))
 	case len(v.list) == 0:
-		rows = append(rows, sDim.Render(" nothing here"))
+		rows = append(rows, sDim.Render(tr(" nothing here")))
 	}
-	title := strings.TrimPrefix(sharedLabel(v.kind, 2), "2 ")
+	title := kindTitle(v.kind)
 	m.closeZone(width, func() tea.Cmd { m.shared = nil; return nil })
-	return box(rows[:min(len(rows), max(0, height-2))], v.name+" · "+title, "esc: back", width, height, cAccent)
+	return box(rows[:min(len(rows), max(0, height-2))], v.name+" · "+title, tr("esc: back"), width, height, cAccent)
 }
 
 // closeZone makes the note in the top right corner clickable.
@@ -225,7 +225,7 @@ func (m *Model) closeZone(width int, act func() tea.Cmd) {
 }
 
 func pictureLabel(msg chat.Message) string {
-	label := msg.Date.Format("2 Jan 2006")
+	label := lang.Date(msg.Date, "2 Jan 2006")
 	if msg.File != nil && msg.File.Duration > 0 && msg.File.Motion == "" {
 		label = "▶ " + clock(msg.File.Duration) + "  " + label
 	}
@@ -246,7 +246,7 @@ func (m *Model) sharedRow(msg chat.Message, width int) string {
 	if p := m.play; p != nil && p.msgID == msg.ID && p.chatID == msg.ChatID {
 		mark = sAccent.Render("♪ ")
 	}
-	date := sDim.Render(msg.Date.Format("2 Jan 2006"))
+	date := sDim.Render(lang.Date(msg.Date, "2 Jan 2006"))
 	if msg.File != nil && msg.File.Size > 0 && m.shared.kind == chat.Files {
 		date = sDim.Render(fileSize(msg.File.Size)+"  ") + date
 	}

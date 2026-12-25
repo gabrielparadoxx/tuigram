@@ -259,3 +259,19 @@ func TestSearchOpensAMatch(t *testing.T) {
 		t.Error("wrong chat opened")
 	}
 }
+
+func TestSidebarKeyWorksWhileWriting(t *testing.T) {
+	m := setup(t)
+	open(m, meron)
+	m.setFocus(onComposer)
+	write(m, "hi")
+	m.Update(tea.KeyPressMsg{Code: 'b', Mod: tea.ModCtrl})
+	if !m.hideSidebar || m.composer.Value() != "hi" || m.focus != onComposer {
+		t.Error("ctrl+b should hide the sidebar and leave the text alone")
+	}
+	checkSize(t, m)
+	m.Update(tea.KeyPressMsg{Code: 'b', Mod: tea.ModCtrl})
+	if m.hideSidebar {
+		t.Error("ctrl+b should show it again")
+	}
+}

@@ -31,6 +31,8 @@ type picker struct {
 	loading     bool
 	waiting     int // answers still missing for a search
 	err         error
+	// next is where found GIFs go on, empty at the end.
+	next string
 }
 
 // searchDelay waits for more typing before asking Telegram.
@@ -50,6 +52,7 @@ type (
 	foundMsg      struct {
 		view  *picker
 		files []chat.File
+		next  string // for GIFs
 		err   error
 	}
 )
@@ -58,13 +61,19 @@ func (m *Model) openPicker(tab int) tea.Cmd {
 	if m.conv.chat == nil || !m.conv.chat.CanSend {
 		return nil
 	}
+	if m.secretHere() && tab != emojiTab {
+		if m.pick != nil {
+			return m.say(tr("Stickers and GIFs don't work in secret chats yet"), false)
+		}
+		tab = emojiTab
+	}
 	if m.pick != nil && m.pick.tab == tab {
 		return m.closePicker()
 	}
 	m.pick, m.pickTab = &picker{tab: tab}, tab
 	if m.pickerHeight() < 5 {
 		m.pick = nil
-		return m.say("The window is too small for this", false)
+		return m.say(tr("The window is too small for this"), false)
 	}
 	focus := m.setFocus(onPicker)
 	switch tab {
@@ -139,14 +148,20 @@ func (m *Model) searchNow(p *picker) tea.Cmd {
 	if p != m.pick {
 		return nil // more was typed
 	}
+	if p.tab == gifTab {
+		return m.askGIFs(p, "")
+	}
 	p.waiting = 2
-	return tea.Batch(m.searchStickers(p.query, func(files []chat.File, err error) tea.Msg { return foundMsg{p, files, err} })...)
+	return tea.Batch(m.searchStickers(p.query, func(files []chat.File, err error) tea.Msg { return foundMsg{view: p, files: files, err: err} })...)
 }
 
 func (m *Model) gotFound(msg foundMsg) {
 	p := msg.view
 	p.waiting--
 	p.loading = p.waiting > 0
+	if msg.next != "" {
+		p.next = msg.next
+	}
 	if msg.err != nil && len(p.files) == 0 {
 		p.err = msg.err
 		return
@@ -232,10 +247,12 @@ func (m *Model) keyPicker(k tea.KeyPressMsg) tea.Cmd {
 	}
 	switch k.String() {
 	case "esc":
-		if p.tab == stickerTab && p.query != "" {
-			return m.findStickers("")
+		if p.query != "" && p.tab != emojiTab {
+			return m.pickerSearch("")
 		}
 		return m.closePicker()
+	case "ctrl+a":
+		return m.addPick()
 	case "ctrl+p":
 		return m.openPacks(myPacks, "")
 	case "ctrl+t":
@@ -254,14 +271,17 @@ func (m *Model) keyPicker(k tea.KeyPressMsg) tea.Cmd {
 		m.movePick(-1)
 	case "right":
 		m.movePick(1)
+		return m.morePicks()
 	case "up":
 		m.movePick(-cols)
 	case "down":
 		m.movePick(cols)
+		return m.morePicks()
 	case "pgup":
 		m.movePick(-cols * rows)
 	case "pgdown":
 		m.movePick(cols * rows)
+		return m.morePicks()
 	case "enter":
 		return m.take(p.cursor)
 	case "ctrl+left":
@@ -291,6 +311,8 @@ func (m *Model) pickerSearch(query string) tea.Cmd {
 		m.findEmojis()
 	case stickerTab:
 		return m.findStickers(query)
+	case gifTab:
+		return m.findGIFs(query)
 	}
 	return nil
 }
@@ -323,8 +345,8 @@ func (m *Model) choosePack() tea.Cmd {
 			return tea.Batch(m.setFocus(onPicker), m.loadFiles())
 		}})
 	}
-	return m.showMenu("sticker packs", "", append(items,
-		menuItem{label: "add or remove packs…", run: func() tea.Cmd { return m.openPacks(myPacks, "") }})...)
+	return m.showMenu(tr("sticker packs"), "", append(items,
+		menuItem{label: tr("add or remove packs…"), run: func() tea.Cmd { return m.openPacks(myPacks, "") }})...)
 }
 
 func (m *Model) pickerBox(width int) []string {
@@ -332,7 +354,7 @@ func (m *Model) pickerBox(width int) []string {
 	height, inner := m.pickerHeight(), width-4
 	x, y := m.sidebarWidth()+2, m.conv.height+3 // the first cell inside the border
 	head := &heading{m: m, x: x, y: y}
-	for i, name := range []string{icons.smile + " emoji", icons.sticker + " stickers", icons.gif + " gifs"} {
+	for i, name := range []string{trf("%s emoji", icons.smile), trf("%s stickers", icons.sticker), trf("%s gifs", icons.gif)} {
 		if i == p.tab {
 			head.put(name, sAccent.Bold(true), nil)
 		} else {
@@ -340,37 +362,43 @@ func (m *Model) pickerBox(width int) []string {
 		}
 	}
 	head.put("│", sLine, nil)
-	status := "esc: close"
-	if p.tab != gifTab {
-		if p.query != "" {
-			head.put(icons.search+" "+p.query+"▏", sText, nil)
-		} else if p.tab == emojiTab || inner > 75 {
-			head.put(icons.search+" type to search", sDim, nil)
-		}
+	status := tr("esc: close")
+	hint := icons.search + " " + map[int]string{emojiTab: tr("type to search"), stickerTab: tr("type to search all stickers"), gifTab: tr("type to search all GIFs")}[p.tab]
+	if p.query != "" {
+		head.put(icons.search+" "+p.query+"▏", sText, nil)
+	} else if p.tab != stickerTab {
+		head.put(hint, sDim, nil)
 	}
 	switch {
 	case p.tab == emojiTab && p.cursor < len(p.emojis):
 		status = p.emojis[p.cursor].Name
 	case p.tab == stickerTab && p.query != "":
-		status = "your packs first · esc: clear"
+		status = tr("your packs first · ctrl+a: add its pack · esc: clear")
+	case p.tab == gifTab && p.query != "":
+		status = tr("ctrl+a: save to your GIFs · esc: your saved ones")
+	case p.tab == gifTab:
+		status = tr("your saved GIFs · ctrl+t: remove · esc: close")
 	case p.tab == stickerTab && p.set < len(m.sets):
 		head.put("‹", sAccent, func() tea.Cmd { return m.changeSet(-1) })
 		head.put(cut(m.sets[p.set].Title, 18), sText, m.choosePack)
 		head.put("›", sAccent, func() tea.Cmd { return m.changeSet(1) })
-		status = "[ ]: other pack · ctrl+p: add or remove packs"
+		status = tr("[ ]: other pack · ctrl+p: add or remove packs")
 	}
 	if p.tab == stickerTab {
-		head.put(icons.packs+" packs", sDim, func() tea.Cmd { return m.openPacks(myPacks, "") })
+		head.put(trf("%s packs", icons.packs), sDim, func() tea.Cmd { return m.openPacks(myPacks, "") })
+	}
+	if p.tab == stickerTab && p.query == "" {
+		head.put(hint, sDim, nil) // the least important, so the one cut off
 	}
 	rows := []string{cut(head.text, inner)}
 
 	switch {
 	case p.loading && p.count() == 0:
-		rows = append(rows, sDim.Render("loading…"))
+		rows = append(rows, sDim.Render(tr("loading…")))
 	case p.err != nil:
-		rows = append(rows, sRed.Render(cut(chat.CleanLine(p.err.Error()), inner)))
+		rows = append(rows, sRed.Render(cut(chat.CleanLine(tr(p.err.Error())), inner)))
 	case p.count() == 0:
-		rows = append(rows, sDim.Render("nothing found"))
+		rows = append(rows, sDim.Render(tr("nothing found")))
 	case p.tab == emojiTab:
 		rows = append(rows, m.emojiRows(x, y+1)...)
 	default:
@@ -427,7 +455,11 @@ func (m *Model) pickerPlacements() []placement {
 	if m.pick != nil && m.pick.tab != emojiTab && m.pickerHeight() >= 5 {
 		out = m.pickerGrid().placements(m)
 	}
-	if m.suggestHeight() > 0 {
+	if m.assistHeight() > 0 {
+		if m.assist.gallery {
+			out = append(out, m.assistGrid().placements(m)...)
+		}
+	} else if m.suggestHeight() > 0 {
 		out = append(out, m.suggestGrid().placements(m)...)
 	}
 	return out

@@ -90,8 +90,18 @@ func TestRun(t *testing.T) {
 	if n := get(t, d.notes); n.Body != "a stranger" {
 		t.Errorf("%+v", n)
 	}
+	a.events <- msg(chat.SecretID(5), "the plan")
+	if n := get(t, d.notes); !n.Secret || n.Photo != nil || n.CanReply || strings.Contains(n.Title+n.Body, "Saron") || strings.Contains(n.Title+n.Body, "plan") {
+		t.Errorf("says too much: %+v", n)
+	}
+	a.events <- chat.ReadInbox{ChatID: chat.SecretID(5)}
+	get(t, d.cleared)
 	if count() != 2 {
 		t.Error("two chats have news, not", count())
+	}
+	a.events <- chat.Call{ID: 1, From: chat.Profile{Name: "Meron", Phone: "+251900000000"}}
+	if s := get(t, d.told); !strings.Contains(s, "+251900000000") {
+		t.Error(s)
 	}
 	a.events <- chat.ReadInbox{ChatID: 10}
 	if get(t, d.cleared) != 10 {

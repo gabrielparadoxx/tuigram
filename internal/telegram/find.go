@@ -14,6 +14,7 @@ import (
 	"github.com/gotd/td/tgerr"
 
 	"tuigram/internal/chat"
+	"tuigram/internal/secret"
 )
 
 // bare describes a chat we know, without what is in it.
@@ -22,8 +23,8 @@ func (c *Client) bare(id int64) (chat.Chat, bool) {
 	if !ok || p.input == nil {
 		return chat.Chat{}, false
 	}
-	return chat.Chat{ID: id, Self: id == c.selfID, Name: p.name, Kind: p.kind, CanSend: p.canSend, PhotoID: p.photo,
-		Owner: p.owner, Rights: p.rights, Forum: p.forum, Outside: p.left}, true
+	return chat.Chat{ID: id, Self: id == c.selfID, Name: p.name, Username: p.username, Kind: p.kind, CanSend: p.canSend, PhotoID: p.photo,
+		Owner: p.owner, Rights: p.rights, Forum: p.forum, Outside: p.left, Contact: p.contact}, true
 }
 
 // dialog describes a chat from the list.
@@ -35,31 +36,30 @@ func (c *Client) dialog(ctx context.Context, d *tg.Dialog, last chat.Message) (c
 	out.Pinned, out.Archived = d.Pinned, d.FolderID == archive
 	out.Muted = c.isMuted(ctx, out.Kind, d.NotifySettings)
 	out.Unread, out.ReadOutbox, out.LastID = d.UnreadCount, d.ReadOutboxMaxID, d.TopMessage
+	out.Mentions = d.UnreadMentionsCount
 	out.Last, out.Preview = last.Date, last.Preview(out.Kind)
+	out.Draft = draft(d.Draft)
 	return out, true
 }
 
+// Chat returns a single chat, which may not be in the list.
 func (c *Client) Chat(ctx context.Context, id int64) (chat.Chat, error) {
+	if chat.IsSecret(id) {
+		var out chat.Chat
+		err := c.secret.look(id, func(x *secret.Chat) { out = c.secret.chat(x) })
+		return out, err
+	}
 	in, err := c.input(id)
 	if err != nil {
 		return chat.Chat{}, err
 	}
-	res, err := c.api.MessagesGetPeerDialogs(ctx, []tg.InputDialogPeerClass{&tg.InputDialogPeer{Peer: in}})
+	list, err := c.dialogs(ctx, []tg.InputDialogPeerClass{&tg.InputDialogPeer{Peer: in}})
 	if err != nil {
-		return chat.Chat{}, friendly(err)
+		return chat.Chat{}, err
 	}
-	c.remember(tg.EntitiesFrom(res.Users, res.Chats))
-	var last chat.Message
-	for _, raw := range res.Messages {
-		if m, ok := c.message(raw); ok && m.ChatID == id {
-			last = m
-		}
-	}
-	for _, raw := range res.Dialogs {
-		if d, ok := raw.(*tg.Dialog); ok && peerID(d.Peer) == id {
-			if out, ok := c.dialog(ctx, d, last); ok {
-				return out, nil
-			}
+	for _, x := range list {
+		if x.ID == id {
+			return x, nil
 		}
 	}
 	out, ok := c.bare(id)
@@ -110,7 +110,11 @@ func (c *Client) isMuted(ctx context.Context, kind chat.Kind, s tg.PeerNotifySet
 	return muted
 }
 
+// Mute turns notifications off until a time, or on with a zero time.
 func (c *Client) Mute(ctx context.Context, id int64, until time.Time) error {
+	if chat.IsSecret(id) {
+		return c.secret.mute(ctx, id, until)
+	}
 	in, err := c.input(id)
 	if err != nil {
 		return err
@@ -121,6 +125,7 @@ func (c *Client) Mute(ctx context.Context, id int64, until time.Time) error {
 	return friendly(err)
 }
 
+// Archive moves a chat to the archive, or back.
 func (c *Client) Archive(ctx context.Context, id int64, on bool) error {
 	in, err := c.input(id)
 	if err != nil {
@@ -136,6 +141,7 @@ func (c *Client) Archive(ctx context.Context, id int64, on bool) error {
 
 // Topics.
 
+// Topics returns the parts of a forum.
 func (c *Client) Topics(ctx context.Context, id int64) ([]chat.Topic, error) {
 	in, err := c.input(id)
 	if err != nil {
@@ -183,7 +189,11 @@ func (c *Client) Topics(ctx context.Context, id int64) ([]chat.Topic, error) {
 
 // Searching.
 
+// Search finds messages, newest first. A chat of 0 searches everywhere.
 func (c *Client) Search(ctx context.Context, id int64, topic int, query string, before, limit int) ([]chat.Message, error) {
+	if chat.IsSecret(id) {
+		return c.secret.search(id, query, before, limit)
+	}
 	var res tg.MessagesMessagesClass
 	var err error
 	if id == 0 {
@@ -205,6 +215,7 @@ func (c *Client) Search(ctx context.Context, id int64, topic int, query string, 
 	return out, nil
 }
 
+// FindChats looks for people, groups and channels by name.
 func (c *Client) FindChats(ctx context.Context, query string) ([]chat.Chat, error) {
 	res, err := c.api.ContactsSearch(ctx, &tg.ContactsSearchRequest{Q: strings.TrimPrefix(query, "@"), Limit: 30})
 	if err != nil {
@@ -223,6 +234,7 @@ func (c *Client) FindChats(ctx context.Context, query string) ([]chat.Chat, erro
 	return out, nil
 }
 
+// Contacts returns the people in our contacts.
 func (c *Client) Contacts(ctx context.Context) ([]chat.Chat, error) {
 	res, err := c.api.ContactsGetContacts(ctx, 0)
 	if err != nil {
@@ -316,6 +328,7 @@ func parseLink(s string) (l link, ok bool) {
 	return l, true
 }
 
+// Resolve finds out what a t.me link or a @name leads to.
 func (c *Client) Resolve(ctx context.Context, s string) (chat.Invite, error) {
 	l, ok := parseLink(s)
 	if !ok {
@@ -394,6 +407,8 @@ func (c *Client) created(res tg.UpdatesClass) (chat.Chat, error) {
 	return chat.Chat{}, errors.New("Telegram didn't say where it is; it will show up in the list")
 }
 
+// Join enters a group or channel. It returns no chat if an admin has to agree
+// first.
 func (c *Client) Join(ctx context.Context, i chat.Invite) (*chat.Chat, error) {
 	var res tg.MessagesChatInviteJoinResultClass
 	var err error
@@ -435,6 +450,7 @@ func (c *Client) Join(ctx context.Context, i chat.Invite) (*chat.Chat, error) {
 	return &out, nil
 }
 
+// CreateGroup also returns who couldn't be added.
 func (c *Client) CreateGroup(ctx context.Context, name string, members []int64) (chat.Chat, []string, error) {
 	if len(members) == 0 { // small groups can't be empty
 		res, err := c.api.ChannelsCreateChannel(ctx, &tg.ChannelsCreateChannelRequest{Megagroup: true, Title: name})
@@ -464,6 +480,7 @@ func (c *Client) CreateGroup(ctx context.Context, name string, members []int64) 
 	return out, missing, err
 }
 
+// CreateChannel creates a channel with a description.
 func (c *Client) CreateChannel(ctx context.Context, name, about string) (chat.Chat, error) {
 	res, err := c.api.ChannelsCreateChannel(ctx, &tg.ChannelsCreateChannelRequest{Broadcast: true, Title: name, About: about})
 	if err != nil {

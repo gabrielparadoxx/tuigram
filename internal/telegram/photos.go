@@ -14,6 +14,7 @@ import (
 
 const maxPhotos = 100
 
+// Self is the ID of our own account.
 func (c *Client) Self() int64 { return c.selfID }
 
 // photos returns the profile photos of a person, group or channel, newest
@@ -83,6 +84,7 @@ func (c *Client) photos(ctx context.Context, id int64) ([]*tg.Photo, error) {
 	return out, nil
 }
 
+// ProfilePhotos returns profile photos as messages with a file, the current one first.
 func (c *Client) ProfilePhotos(ctx context.Context, id int64) ([]chat.Message, error) {
 	list, err := c.photos(ctx, id)
 	if err != nil {
@@ -116,6 +118,8 @@ func (c *Client) refetchPhoto(ctx context.Context, ref fileRef) (fileRef, error)
 	return ref, errors.New("the photo was deleted")
 }
 
+// SetPhoto uses the middle of a picture as the new photo of ourselves, a group or a
+// channel.
 func (c *Client) SetPhoto(ctx context.Context, id int64, path string) error {
 	in, err := c.input(id)
 	if err != nil {
@@ -144,6 +148,7 @@ func (c *Client) SetPhoto(ctx context.Context, id int64, path string) error {
 	return c.editPhoto(ctx, in, up)
 }
 
+// RemovePhoto leaves a group or channel without a photo.
 func (c *Client) RemovePhoto(ctx context.Context, id int64) error {
 	in, err := c.input(id)
 	if err != nil {
@@ -177,6 +182,7 @@ func (c *Client) own(m chat.Message) (tg.InputPhotoClass, error) {
 	return nil, errors.New("this isn't one of your photos")
 }
 
+// UsePhoto makes an older photo of ourselves the current one.
 func (c *Client) UsePhoto(ctx context.Context, m chat.Message) error {
 	in, err := c.own(m)
 	if err != nil {
@@ -190,6 +196,7 @@ func (c *Client) UsePhoto(ctx context.Context, m chat.Message) error {
 	return nil
 }
 
+// DeletePhoto deletes a photo of ourselves.
 func (c *Client) DeletePhoto(ctx context.Context, m chat.Message) error {
 	in, err := c.own(m)
 	if err != nil {
@@ -204,6 +211,7 @@ func (c *Client) DeletePhoto(ctx context.Context, m chat.Message) error {
 
 // Our own profile.
 
+// SetName changes our own name.
 func (c *Client) SetName(ctx context.Context, first, last string) error {
 	req := &tg.AccountUpdateProfileRequest{}
 	req.SetFirstName(first)
@@ -212,6 +220,7 @@ func (c *Client) SetName(ctx context.Context, first, last string) error {
 	return c.changed(u, err)
 }
 
+// SetBio changes the text on our own profile.
 func (c *Client) SetBio(ctx context.Context, bio string) error {
 	req := &tg.AccountUpdateProfileRequest{}
 	req.SetAbout(bio)
@@ -219,6 +228,7 @@ func (c *Client) SetBio(ctx context.Context, bio string) error {
 	return c.changed(u, err)
 }
 
+// SetUsername changes our public name. An empty one removes it.
 func (c *Client) SetUsername(ctx context.Context, name string) error {
 	u, err := c.api.AccountUpdateUsername(ctx, name)
 	return c.changed(u, err)
@@ -232,6 +242,7 @@ func (c *Client) changed(u tg.UserClass, err error) error {
 	return nil
 }
 
+// SetBirthday takes a year of 0 to hide it, and a day of 0 to remove the birthday.
 func (c *Client) SetBirthday(ctx context.Context, day, month, year int) error {
 	req := &tg.AccountUpdateBirthdayRequest{}
 	if day != 0 {

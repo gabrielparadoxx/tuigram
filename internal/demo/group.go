@@ -173,7 +173,17 @@ func (b *Backend) Stickers(_ context.Context, set chat.StickerSet) ([]chat.File,
 }
 
 func (b *Backend) SavedGIFs(context.Context) ([]chat.File, error) {
-	return []chat.File{*gifFile("g2"), *gifFile("g3")}, nil
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.savedGIFs(), nil
+}
+
+// savedGIFs needs the lock.
+func (b *Backend) savedGIFs() []chat.File {
+	if b.gifs == nil {
+		b.gifs = []chat.File{*gifFile("g2"), *gifFile("g3")}
+	}
+	return slices.Clone(b.gifs)
 }
 
 func (b *Backend) Resend(_ context.Context, to chat.Target, f chat.File) (chat.Message, error) {

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"charm.land/lipgloss/v2"
 	"fmt"
 	"slices"
 	"sort"
@@ -10,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"tuigram/internal/chat"
+	"tuigram/internal/lang"
 )
 
 // conversation is the scrollable message list of the open chat.
@@ -26,7 +28,15 @@ type conversation struct {
 	play  *playing
 	lines []string
 	pics  []pic
-	spans map[int]span
+	faces []face
+	sharp bool // real pictures, not blocks
+	// previews is how links are shown, one of the Previews settings.
+	previews string
+	spans    map[int]span
+	// post is shown on top of its comments, and back is where they were opened.
+	post, back *chat.Message
+	// grid is the album the message being drawn stands for.
+	grid []*chat.Message
 
 	loading   bool
 	exhausted bool // there is nothing older to load
@@ -42,10 +52,22 @@ type conversation struct {
 	marked   map[int]bool // picked to forward or delete together
 	revealed map[int]bool // hidden parts are shown
 	spots    []spot
+	texts    []textPart
+	part     selectedPart // highlighted with the mouse
 }
 
-// pic is space left for the picture of a message.
-type pic struct{ id, line, col, cols, rows int }
+// pic is space left for the picture of a message. web is set for the one in
+// the preview of a link.
+type pic struct {
+	id, line, col, cols, rows int
+	web                       bool
+}
+
+// face is the small profile picture next to the name of a sender in a group.
+type face struct {
+	line       int
+	who, photo int64
+}
 
 // span is the range of lines [from, to) which a message covers.
 type span struct{ from, to int }
@@ -82,7 +104,7 @@ func (c *conversation) refresh(latest []chat.Message) {
 	var pending []chat.Message
 	keep := 0
 	for _, m := range c.msgs {
-		if m.Pending {
+		if m.ID >= firstPendingID {
 			pending = append(pending, m)
 		} else if len(latest) > 0 && m.ID < latest[0].ID {
 			keep++
@@ -142,7 +164,13 @@ func (c *conversation) choose(id int) {
 	c.scroll(0)
 }
 
-func (c *conversation) at(line int) (int, bool) {
+// at finds the message at a place, counted from the left of the messages.
+func (c *conversation) at(line, col int) (int, bool) {
+	for _, p := range c.pics { // several can be side by side
+		if line >= p.line && line < p.line+p.rows && col >= p.col && col < p.col+p.cols {
+			return p.id, true
+		}
+	}
 	for _, m := range c.msgs {
 		if s := c.spans[m.ID]; line >= s.from && line < s.to {
 			return m.ID, true
@@ -164,7 +192,7 @@ func (c *conversation) layout() {
 		}
 	}
 
-	c.lines, c.pics, c.spots = c.lines[:0], c.pics[:0], c.spots[:0]
+	c.lines, c.pics, c.spots, c.faces, c.texts = c.lines[:0], c.pics[:0], c.spots[:0], c.faces[:0], c.texts[:0]
 	keyboard := 0 // only the newest one counts
 	for i := range c.msgs {
 		if c.msgs[i].Keyboard || c.msgs[i].EndKeyboard {
@@ -172,11 +200,13 @@ func (c *conversation) layout() {
 		}
 	}
 	c.spans = make(map[int]span, len(c.msgs))
-	if c.exhausted && len(c.msgs) > 0 {
-		c.lines = append(c.lines, center(sDim.Render("start of the conversation"), c.width))
+	if c.post != nil {
+		c.drawPost()
+	} else if c.exhausted && len(c.msgs) > 0 {
+		c.lines = append(c.lines, center(sDim.Render(tr("start of the conversation")), c.width))
 	}
 	var prev *chat.Message
-	for i := range c.msgs {
+	for i := 0; i < len(c.msgs); i++ {
 		m := &c.msgs[i]
 		newDay := prev == nil || !sameDay(prev.Date, m.Date)
 		if newDay {
@@ -187,7 +217,7 @@ func (c *conversation) layout() {
 		}
 		header := newDay || prev.Service || prev.SenderID != m.SenderID || m.Date.Sub(prev.Date) > 10*time.Minute
 		// Pictures, sounds and files stand apart from what is around them.
-		apart := prev != nil && (m.Media != "" || prev.Media != "" || len(prev.Buttons) > 0)
+		apart := prev != nil && (m.Media != "" || prev.Media != "" || len(prev.Buttons) > 0 || c.carded(m) || c.carded(prev))
 		if prev != nil && m.Album != 0 && m.Album == prev.Album {
 			apart, header = false, newDay
 		}
@@ -195,6 +225,12 @@ func (c *conversation) layout() {
 			c.lines = append(c.lines, "")
 		}
 		from := len(c.lines)
+		if run := c.albumAt(i); run != nil {
+			c.drawAlbum(run, header, keyboard)
+			i += len(run) - 1
+			prev = run[len(run)-1]
+			continue
+		}
 		c.lines = append(c.lines, c.message(m, header, m.ID == keyboard)...)
 		c.spans[m.ID] = span{from, len(c.lines)}
 		prev = m
@@ -207,6 +243,11 @@ func (c *conversation) layout() {
 	} else {
 		c.offset = min(c.offset, c.maxOffset())
 	}
+}
+
+// carded reports whether a message has the preview of a link to show.
+func (c *conversation) carded(m *chat.Message) bool {
+	return m.Web != nil && c.previews != PreviewsOff
 }
 
 // mine reports whether a message goes on the right. In Saved Messages Telegram
@@ -239,7 +280,9 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 		}
 		return ansi.StringWidth(out[i])
 	}
-	firstSpot := len(c.spots)
+	firstSpot, firstText := len(c.spots), len(c.texts)
+	// In an album, the lines with photos belong to them.
+	var owners map[int][]int
 	touch := func(s spot) {
 		s.line, s.id = s.line+len(out), m.ID
 		c.spots = append(c.spots, s)
@@ -258,19 +301,31 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 			}
 			s.line += len(c.lines)
 		}
+		for i := firstText; i < len(c.texts); i++ {
+			p := &c.texts[i]
+			if p.col = 2; mine {
+				p.col = full - widths[p.line]
+			}
+			p.line += len(c.lines)
+		}
 		for i, l := range out {
+			ids := []int{m.ID}
+			if o, ok := owners[i]; ok {
+				ids = o
+			}
+			selected := slices.Contains(ids, c.selected)
 			bar := " "
-			if c.marked[m.ID] {
+			if slices.ContainsFunc(ids, func(id int) bool { return c.marked[id] }) {
 				bar = sYellow.Render("◆")
 			}
 			if !mine {
-				if m.ID == c.selected {
+				if selected {
 					bar = sAccent.Render("▌")
 				}
 				out[i] = bar + " " + l
 				continue
 			}
-			if m.ID == c.selected {
+			if selected {
 				bar = sAccent.Render("▐")
 			}
 			w := widths[i]
@@ -294,20 +349,46 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 			}
 		}
 		stamp := m.Date.Format("15:04")
-		add(name.Bold(true).Render(cut(m.Sender, width-len(stamp)-2)) + "  " + sDim.Render(stamp))
+		photo := ""
+		if c.chat.Kind == chat.Group && !mine {
+			photo = c.face(m, len(out)) + " "
+		}
+		add(photo + name.Bold(true).Render(cut(m.Sender, width-len(stamp)-5)) + "  " + sDim.Render(stamp))
 	}
 	if m.Forward != "" {
-		add(sDim.Render(cut("↪ forwarded from "+m.Forward, width)))
+		line := sDim.Render(tr("↪ forwarded from ")) + sSubtext.Render(m.Forward)
+		if m.ForwardChat != 0 {
+			line = sDim.Render(tr("↪ forwarded from ")) + sAccent.Render(m.Forward)
+			touch(spot{w: min(width, 17+ansi.StringWidth(m.Forward)), kind: onForward})
+		}
+		add(cut(line, width))
 	}
-	if m.ReplyTo != 0 {
-		quote := "an earlier message"
-		if i, ok := c.find(m.ReplyTo); ok {
-			quote = c.msgs[i].Sender + ": " + c.msgs[i].Summary()
+	// A comment on the post itself has no quote: the post is on top.
+	if m.ReplyTo != 0 && (c.post == nil || m.ReplyTo != c.post.ID) {
+		quote := tr("an earlier message")
+		if m.ReplyChat != 0 || m.ReplyQuote != "" {
+			quote = m.ReplyQuote
+		} else if i, ok := c.find(m.ReplyTo); ok {
+			who := c.msgs[i].Sender
+			if c.msgs[i].Forward != "" {
+				who = "↪ " + c.msgs[i].Forward
+			}
+			quote = who + ": " + c.msgs[i].Summary()
+			if m.Quoted != "" {
+				quote = who + ": “" + m.Quoted + "”"
+			}
+		} else if m.Quoted != "" {
+			quote = "“" + m.Quoted + "”"
 		}
 		touch(spot{w: min(width, 2+ansi.StringWidth(quote)), kind: onQuote})
 		add(sLine.Render("┃ ") + sSubtext.Render(cut(quote, width-2)))
 	}
 	switch {
+	case c.grid != nil:
+		owners = c.tiles(len(out), width, full, mine)
+		for range len(owners) {
+			add("")
+		}
 	case m.Poll != nil:
 		lines, options := pollLines(m.Poll, width)
 		for i, at := range options {
@@ -324,7 +405,7 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 			where = m.Place.Address
 		}
 		touch(spot{w: min(width, 13+ansi.StringWidth(where)), kind: onPlace})
-		add(sDim.Render(cut(where+" · "+"show a map", width)))
+		add(sDim.Render(cut(trf("%s · show a map", where), width)))
 	case m.File.Playable():
 		add(c.soundLine(m, width))
 	case m.Media != "":
@@ -337,14 +418,17 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 				maxCols, maxRows = min(width, 18), min(8, max(4, c.height/2))
 			}
 			if m.Album != 0 || m.File.Round {
-				maxCols, maxRows = min(width, 30), min(10, max(4, c.height/2))
+				maxCols, maxRows = min(width, roundCols), min(roundRows, max(4, c.height/2))
+			}
+			if c.playsHere(m) {
+				maxCols, maxRows = min(width, roundPlayCols), min(roundPlayRows, max(4, c.height*2/3))
 			}
 			cols, rows := c.cell.fit(m.File.W, m.File.H, maxCols, maxRows)
 			col := 2 // after the bar
 			if mine {
 				col = full - cols
 			}
-			c.pics = append(c.pics, pic{m.ID, len(c.lines) + len(out), col, cols, rows})
+			c.pics = append(c.pics, pic{id: m.ID, line: len(c.lines) + len(out), col: col, cols: cols, rows: rows})
 			for range rows {
 				add("")
 			}
@@ -356,12 +440,44 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 		add(sYellow.Render(cut("["+m.Media+"]", width)))
 	}
 
+	// The preview of a link goes under the text, unless it was sent above it.
+	cardLast := false
+	web := func() {
+		cd := c.webCard(m.Web, width)
+		if cd.lines == nil {
+			return
+		}
+		from := len(out)
+		for _, l := range cd.lines {
+			touch(spot{w: cd.w, kind: onWeb})
+			add(l)
+		}
+		blocks = append(blocks, [2]int{from, len(out)})
+		if p := cd.pic; p != nil {
+			p.id, p.line = m.ID, len(c.lines)+from+p.line
+			if mine {
+				p.col += full - cd.w
+			} else {
+				p.col += 2
+			}
+			c.pics = append(c.pics, *p)
+		}
+		cardLast = true
+	}
+	if m.Web != nil && m.Web.Above {
+		web()
+		cardLast = false
+	}
+
 	var tail string
 	if m.Pinned {
-		tail += sDim.Render(" pinned")
+		tail += sDim.Render(tr(" pinned"))
 	}
 	if m.Edited {
-		tail += sDim.Render(" edited")
+		tail += sDim.Render(tr(" edited"))
+	}
+	if m.Timer > 0 {
+		tail += sDim.Render(" " + chat.Span(m.Timer))
 	}
 	if m.Out {
 		switch {
@@ -377,14 +493,27 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 		from := len(out)
 		hidden := hidesSomething(m) && !c.revealed[m.ID]
 		for _, p := range pieces(m.Text, m.Entities, !hidden) {
+			lines, skip := []string(nil), 0
 			if p.code >= 0 {
-				for _, l := range codeLines(p.text, m.Entities[p.code].Lang, width) {
+				lines, skip = codeLines(p.text, m.Entities[p.code].Lang, width), 1
+			} else {
+				lines = rich(p.text, p.ents, width, !hidden)
+			}
+			if !hidden { // else a copy would show it
+				start := p.from
+				if p.code >= 0 {
+					start += len(p.text) - len(strings.TrimLeft(p.text, "\n"))
+				}
+				c.texts = append(c.texts, textPart{id: m.ID, line: len(out) + skip, lines: lines[skip:], from: start, to: p.from + len(p.text)})
+			}
+			if p.code >= 0 {
+				for _, l := range lines {
 					touch(spot{w: ansi.StringWidth(l), kind: onCode, i: p.code})
 					add(l)
 				}
 				continue
 			}
-			for _, l := range rich(p.text, p.ents, width, !hidden) {
+			for _, l := range lines {
 				if hidden && strings.Contains(l, "░") {
 					touch(spot{w: ansi.StringWidth(l), kind: onSpoiler})
 				}
@@ -393,15 +522,48 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 		}
 		blocks = append(blocks, [2]int{from, len(out)})
 	}
+	if m.Web != nil && !m.Web.Above {
+		web()
+	}
+	// A click on the ticks at its end shows who saw the message.
+	ticks := func(line, col int) {
+		if !canSeeReaders(m, c.chat) {
+			return
+		}
+		w := 2
+		if m.ID <= c.chat.ReadOutbox {
+			w = 3
+		}
+		from := max(0, col+ansi.StringWidth(tail)-w)
+		touch(spot{line: line, col: from, w: col + ansi.StringWidth(tail) - from, kind: onTicks})
+	}
 	// The status goes after the last line if there is room for it.
 	if tail != "" {
 		last := len(out) - 1
-		onPicture := m.Text == "" && len(c.pics) > 0 && c.pics[len(c.pics)-1].id == m.ID
-		if ansi.StringWidth(out[last])+ansi.StringWidth(tail) <= width && !onPicture {
+		onPicture := m.Text == "" && (c.grid != nil || len(c.pics) > 0 && c.pics[len(c.pics)-1].id == m.ID)
+		if ansi.StringWidth(out[last])+ansi.StringWidth(tail) <= width && !onPicture && !cardLast {
+			ticks(last-len(out), ansi.StringWidth(out[last]))
 			out[last] += tail
 		} else {
+			ticks(0, -1) // without the space in front
 			add(strings.Replace(tail, " ", "", 1))
 		}
+	}
+	if len(m.Reactions) > 0 {
+		rows, at := reactionRows(m.Reactions, width)
+		for i, ch := range at {
+			touch(spot{line: ch.row, col: ch.col, w: ch.w, kind: onReaction, i: i})
+		}
+		blocks = append(blocks, [2]int{len(out), len(out) + len(rows)})
+		out = append(out, rows...)
+	}
+	if m.CanComment && c.post == nil {
+		label := icons.comment + " " + plural(m.Comments, "comment")
+		if m.Comments == 0 {
+			label = trf("%s leave a comment", icons.comment)
+		}
+		touch(spot{w: ansi.StringWidth(label), kind: onComments})
+		add(sAccent.Render(label))
 	}
 	if len(m.Buttons) > 0 && (!m.Keyboard || keyboard) {
 		from := len(out)
@@ -431,8 +593,9 @@ func (c *conversation) view() []string {
 	if len(c.lines) < c.height { // short conversations sit next to the composer
 		out = append(out, make([]string, c.height-len(c.lines))...)
 	}
-	for _, l := range c.lines[min(c.offset, end):end] {
-		out = append(out, l)
+	out = append(out, c.lines[min(c.offset, end):end]...)
+	if c.part.id != 0 {
+		c.highlight(out[c.height-min(c.height, len(c.lines)):], c.offset)
 	}
 	return out
 }
@@ -464,13 +627,13 @@ func sameDay(a, b time.Time) bool {
 func dayName(t, now time.Time) string {
 	switch {
 	case sameDay(t, now):
-		return "Today"
+		return tr("Today")
 	case sameDay(t, now.AddDate(0, 0, -1)):
-		return "Yesterday"
+		return tr("Yesterday")
 	case t.Year() == now.Year():
-		return t.Format("Monday, 2 January")
+		return lang.Date(t, "Monday, 2 January")
 	}
-	return t.Format("2 January 2006")
+	return lang.Date(t, "2 January 2006")
 }
 
 // shortTime is for the chat list.
@@ -481,9 +644,131 @@ func shortTime(t, now time.Time) string {
 	case sameDay(t, now):
 		return t.Format("15:04")
 	case now.Sub(t) < 6*24*time.Hour:
-		return t.Format("Mon")
+		return lang.Date(t, "Mon")
 	case t.Year() == now.Year():
-		return t.Format("2 Jan")
+		return lang.Date(t, "2 Jan")
 	}
 	return fmt.Sprint(t.Year())
+}
+
+// albumAt returns the photos and videos sent together from message i on, if
+// there are several. They may have one caption.
+func (c *conversation) albumAt(i int) []*chat.Message {
+	var run []*chat.Message
+	texts := 0
+	for j := i; j < len(c.msgs); j++ {
+		m := &c.msgs[j]
+		f := m.File
+		if m.Album == 0 || m.Album != c.msgs[i].Album || f == nil || !f.HasPreview || f.Round ||
+			f.Kind != chat.Photo && f.Kind != chat.Video {
+			break
+		}
+		if m.Text != "" {
+			texts++
+		}
+		run = append(run, m)
+	}
+	if len(run) < 2 || texts > 1 {
+		return nil
+	}
+	return run
+}
+
+// drawAlbum shows an album as one message, the caption under the photos. The
+// message with the caption stands for all of them.
+func (c *conversation) drawAlbum(run []*chat.Message, header bool, keyboard int) {
+	carrier := *run[0]
+	for _, m := range run {
+		if m.Text != "" {
+			carrier = *m
+		}
+	}
+	if carrier.ReplyTo == 0 {
+		carrier.ReplyTo = run[0].ReplyTo
+	}
+	carrier.Media, carrier.File = "", nil
+	carrier.Reactions = withReactions(run).Reactions
+	from, firstPic := len(c.lines), len(c.pics)
+	c.grid = run
+	c.lines = append(c.lines, c.message(&carrier, header, carrier.ID == keyboard)...)
+	c.grid = nil
+	c.spans[carrier.ID] = span{from, len(c.lines)}
+	for _, p := range c.pics[firstPic:] {
+		if p.id != carrier.ID {
+			c.spans[p.id] = span{p.line, p.line + p.rows}
+		}
+	}
+}
+
+// tiles leaves room for the photos of an album, a few side by side, from line
+// first of the message on. It returns which of them are in each line.
+func (c *conversation) tiles(first, width, full int, mine bool) map[int][]int {
+	run := c.grid
+	perRow := min(3, len(run))
+	if len(run) == 4 {
+		perRow = 2
+	}
+	space := min(width, 60)
+	owners := map[int][]int{}
+	y := first
+	for start := 0; start < len(run); start += perRow {
+		row := run[start:min(start+perRow, len(run))]
+		box := max(4, (space-len(row)+1)/len(row))
+		maxRows := min(10, max(4, c.height/2))
+		var sizes [][2]int
+		total, height := 0, 0
+		for _, m := range row {
+			cols, rows := c.cell.fit(m.File.W, m.File.H, box, maxRows)
+			sizes = append(sizes, [2]int{cols, rows})
+			total += cols
+			height = max(height, rows)
+		}
+		total += len(row) - 1
+		x := 2 // after the bar
+		if mine {
+			x = full - total
+		}
+		for i, m := range row {
+			c.pics = append(c.pics, pic{id: m.ID, line: len(c.lines) + y, col: x, cols: sizes[i][0], rows: sizes[i][1]})
+			for line := y; line < y+sizes[i][1]; line++ {
+				owners[line] = append(owners[line], m.ID)
+			}
+			x += sizes[i][0] + 1
+		}
+		for line := y; line < y+height; line++ {
+			if _, ok := owners[line]; !ok {
+				owners[line] = nil
+			}
+		}
+		y += height
+	}
+	return owners
+}
+
+// drawPost puts the post on top of its comments, as a quote which leads back.
+func (c *conversation) drawPost() {
+	p := c.post
+	lines := wrap(p.Summary(), c.width-4) // with hidden text hidden
+	if len(lines) > 3 {
+		lines = append(lines[:3:3], "…")
+	}
+	for _, l := range lines {
+		c.spots = append(c.spots, spot{line: len(c.lines), col: 0, w: min(c.width, 2+ansi.StringWidth(l)), kind: onPost})
+		c.lines = append(c.lines, sLine.Render("┃ ")+sSubtext.Render(cut(l, c.width-4)))
+	}
+	c.lines = append(c.lines, "")
+}
+
+// face leaves room for the picture of the sender at the start of a line, or
+// shows the initial instead.
+func (c *conversation) face(m *chat.Message, line int) string {
+	if m.SenderPhoto != 0 && c.sharp {
+		c.faces = append(c.faces, face{len(c.lines) + line, m.SenderID, m.SenderPhoto})
+		return "  "
+	}
+	letter := strings.TrimSpace(initials(m.Sender))
+	if r := []rune(letter); len(r) > 1 {
+		letter = string(r[:1])
+	}
+	return lipgloss.NewStyle().Background(personColor(m.SenderID)).Foreground(lipgloss.Color("0")).Bold(true).Render(pad(letter, 2))
 }

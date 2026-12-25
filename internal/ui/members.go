@@ -42,7 +42,7 @@ type membersMsg struct {
 func (m *Model) openMembers(chatID int64) tea.Cmd {
 	c := m.chat(chatID)
 	if c == nil || (c.Kind != chat.Group && c.Kind != chat.Channel) {
-		return m.say("Only groups have members", false)
+		return m.say(tr("Only groups have members"), false)
 	}
 	return m.listMembers(chatID, chat.AllMembers, "")
 }
@@ -136,13 +136,13 @@ func (m *Model) moveMember(by int) tea.Cmd {
 
 func (m *Model) findMembers() tea.Cmd {
 	v := m.members
-	return m.ask("find members", "name or username", v.query, 64, func(q string) tea.Cmd {
+	return m.ask(tr("find members"), tr("name or username"), v.query, 64, func(q string) tea.Cmd {
 		return m.listMembers(v.chatID, v.filter, q)
 	})
 }
 
 func roleLabel(x chat.Member) string {
-	role := map[chat.Role]string{chat.Admin: "admin", chat.Owner: "owner", chat.Muted: "muted", chat.Banned: "banned"}[x.Role]
+	role := map[chat.Role]string{chat.Admin: tr("admin"), chat.Owner: tr("owner"), chat.Muted: tr("muted"), chat.Banned: tr("banned")}[x.Role]
 	if x.Title != "" && role != "" {
 		return role + " · " + x.Title
 	}
@@ -165,13 +165,13 @@ func (m *Model) membersPane(width, height int) []string {
 		if int(v.filter) == i {
 			style = sAccent.Bold(true)
 		}
-		put(fmt.Sprintf("%d %s", i+1, name), style, func() tea.Cmd { return m.listMembers(v.chatID, chat.MemberFilter(i), "") })
+		put(fmt.Sprintf("%d %s", i+1, tr(name)), style, func() tea.Cmd { return m.listMembers(v.chatID, chat.MemberFilter(i), "") })
 	}
-	put("/ find", sDim, m.findMembers)
-	put("a group", sDim, func() tea.Cmd { return m.groupMenu(v.chatID) })
+	put(tr("/ find"), sDim, m.findMembers)
+	put(tr("a group"), sDim, func() tea.Cmd { return m.groupMenu(v.chatID) })
 	rows := []string{cut(bar, inner), ""}
 	if v.query != "" {
-		rows[1] = sSubtext.Render(cut("matching “"+v.query+"”, esc shows all", inner))
+		rows[1] = sSubtext.Render(cut(trf("matching “%s”, esc shows all", v.query), inner))
 	}
 
 	space := max(1, height-2-len(rows))
@@ -220,20 +220,26 @@ func (m *Model) membersPane(width, height int) []string {
 	}
 	switch {
 	case v.loading && len(v.list) == 0:
-		rows = append(rows, sDim.Render("  loading…"))
+		rows = append(rows, sDim.Render(tr("  loading…")))
 	case v.err != nil:
-		rows = append(rows, sRed.Render(cut("  "+chat.CleanLine(v.err.Error()), inner)))
+		rows = append(rows, sRed.Render(cut("  "+chat.CleanLine(tr(v.err.Error())), inner)))
 	case len(v.list) == 0:
-		rows = append(rows, sDim.Render("  nobody"))
+		rows = append(rows, sDim.Render(tr("  nobody")))
 	}
-	name := "members"
+	name := tr("members")
 	if c := m.chat(v.chatID); c != nil {
 		name = c.Name
 	}
 	status := ""
 	if v.total > 0 {
-		status = fmt.Sprintf("%d %s", v.total, map[bool]string{true: "members", false: memberTabs[v.filter]}[v.filter == chat.AllMembers])
+		status = fmt.Sprintf("%d %s", v.total, map[bool]string{true: tr("members"), false: memberTabs[v.filter]}[v.filter == chat.AllMembers])
 	}
+	// The name again leads on to the profile, with what was shared there.
+	m.zone(m.sidebarWidth(), 0, width, func() tea.Cmd {
+		id := v.chatID
+		m.members = nil
+		return m.openProfile(id)
+	})
 	return box(rows, name, status, width, height, cAccent)
 }
 
@@ -254,7 +260,7 @@ func (m *Model) memberMenu(chatID int64, who chat.Member) tea.Cmd {
 	add := func(label string, danger bool, run func() tea.Cmd) {
 		items = append(items, menuItem{label: label, danger: danger, run: run})
 	}
-	add("profile", false, func() tea.Cmd { return m.openProfile(who.ID) })
+	add(tr("profile"), false, func() tea.Cmd { return m.openProfile(who.ID) })
 
 	small := !chat.OwnIDSpace(chatID) // a basic group, with fewer options
 	untouchable := who.Self || who.Role == chat.Owner || (who.Role == chat.Admin && !who.CanEdit && !c.Owner)
@@ -262,43 +268,49 @@ func (m *Model) memberMenu(chatID int64, who chat.Member) tea.Cmd {
 		if c.Can(chat.AddAdmins) && who.Role != chat.Banned && who.Role != chat.Muted && (!small || c.Owner) {
 			switch {
 			case small && who.Role == chat.Admin:
-				add("remove as admin…", true, func() tea.Cmd { return m.demote(c, who) })
+				add(tr("remove as admin…"), true, func() tea.Cmd { return m.demote(c, who) })
 			case small:
-				add("make admin…", false, func() tea.Cmd {
-					return m.confirm("make "+who.Name+" an admin?", "They will be able to manage this group.", "make admin", func() tea.Cmd {
+				add(tr("make admin…"), false, func() tea.Cmd {
+					return m.confirm(trf("make %s an admin?", who.Name), tr("They will be able to manage this group."), tr("make admin"), func() tea.Cmd {
 						return m.setAdmin(c, who, chat.UsualRights, "")
 					})
 				})
 			case who.Role == chat.Admin:
-				add("change admin rights…", false, func() tea.Cmd { return m.rightsMenu(c, who) })
-				add("remove as admin…", true, func() tea.Cmd { return m.demote(c, who) })
+				add(tr("change admin rights…"), false, func() tea.Cmd { return m.rightsMenu(c, who) })
+				add(tr("remove as admin…"), true, func() tea.Cmd { return m.demote(c, who) })
 			default:
-				add("make admin…", false, func() tea.Cmd { return m.rightsMenu(c, who) })
+				add(tr("make admin…"), false, func() tea.Cmd { return m.rightsMenu(c, who) })
 			}
 		}
 		if c.Can(chat.BanUsers) {
 			name := who.Name
 			if !small && who.Role != chat.Admin && who.Role != chat.Banned && c.Kind == chat.Group {
-				add("mute for an hour", false, func() tea.Cmd { return m.restrict(chatID, who, chat.Mute, forHours(1), "Muted "+name+" for an hour") })
-				add("mute for a day", false, func() tea.Cmd { return m.restrict(chatID, who, chat.Mute, forHours(24), "Muted "+name+" for a day") })
-				add("mute until you unmute", false, func() tea.Cmd { return m.restrict(chatID, who, chat.Mute, time.Time{}, "Muted "+name) })
+				add(tr("mute for an hour"), false, func() tea.Cmd {
+					return m.restrict(chatID, who, chat.Mute, forHours(1), trf("Muted %s for an hour", name))
+				})
+				add(tr("mute for a day"), false, func() tea.Cmd {
+					return m.restrict(chatID, who, chat.Mute, forHours(24), trf("Muted %s for a day", name))
+				})
+				add(tr("mute until you unmute"), false, func() tea.Cmd { return m.restrict(chatID, who, chat.Mute, time.Time{}, trf("Muted %s", name)) })
 			}
 			switch who.Role {
 			case chat.Muted:
-				add("unmute", false, func() tea.Cmd { return m.restrict(chatID, who, chat.Lift, time.Time{}, "Unmuted "+name) })
+				add(tr("unmute"), false, func() tea.Cmd { return m.restrict(chatID, who, chat.Lift, time.Time{}, trf("Unmuted %s", name)) })
 			case chat.Banned:
-				add("lift the ban", false, func() tea.Cmd { return m.restrict(chatID, who, chat.Lift, time.Time{}, "Lifted the ban of "+name) })
+				add(tr("lift the ban"), false, func() tea.Cmd {
+					return m.restrict(chatID, who, chat.Lift, time.Time{}, trf("Lifted the ban of %s", name))
+				})
 			}
 			if who.Role != chat.Banned {
-				add("remove from the group…", true, func() tea.Cmd {
-					return m.confirm("remove "+name+"?", "They can join again if they have a link.", "remove", func() tea.Cmd {
-						return m.restrict(chatID, who, chat.Kick, time.Time{}, "Removed "+name)
+				add(tr("remove from the group…"), true, func() tea.Cmd {
+					return m.confirmTwice(trf("remove %s?", name), tr("They can join again if they have a link."), tr("remove"), func() tea.Cmd {
+						return m.restrict(chatID, who, chat.Kick, time.Time{}, trf("Removed %s", name))
 					})
 				})
 				if !small {
-					add("ban…", true, func() tea.Cmd {
-						return m.confirm("ban "+name+"?", "They are removed and can't come back until you lift the ban.", "ban", func() tea.Cmd {
-							return m.restrict(chatID, who, chat.Ban, time.Time{}, "Banned "+name)
+					add(tr("ban…"), true, func() tea.Cmd {
+						return m.confirmTwice(trf("ban %s?", name), tr("They are removed and can't come back until you lift the ban."), tr("ban"), func() tea.Cmd {
+							return m.restrict(chatID, who, chat.Ban, time.Time{}, trf("Banned %s", name))
 						})
 					})
 				}
@@ -306,9 +318,9 @@ func (m *Model) memberMenu(chatID int64, who chat.Member) tea.Cmd {
 		}
 	}
 	if who.Role != chat.Banned && (c.Owner || (!untouchable && c.Can(chat.ManageTitles|chat.AddAdmins)) || (who.Self && c.Can(chat.ManageTitles))) && c.Kind == chat.Group {
-		add("change title…", false, func() tea.Cmd {
-			return m.ask("title of "+who.Name, "shown next to their name, up to 16 letters; empty removes it", who.Title, 16, func(title string) tea.Cmd {
-				return m.do("Couldn't change the title", "Title changed", func(ctx context.Context) error {
+		add(tr("change title…"), false, func() tea.Cmd {
+			return m.ask(trf("title of %s", who.Name), tr("shown next to their name, up to 16 letters; empty removes it"), who.Title, 16, func(title string) tea.Cmd {
+				return m.do(tr("Couldn't change the title"), tr("Title changed"), func(ctx context.Context) error {
 					return m.backend.SetTitle(ctx, chatID, who, title)
 				}, m.again)
 			})
@@ -318,26 +330,26 @@ func (m *Model) memberMenu(chatID int64, who chat.Member) tea.Cmd {
 }
 
 func (m *Model) restrict(chatID int64, who chat.Member, what chat.Restriction, until time.Time, ok string) tea.Cmd {
-	return m.do("That didn't work", ok, func(ctx context.Context) error {
+	return m.do(tr("That didn't work"), ok, func(ctx context.Context) error {
 		return m.backend.Restrict(ctx, chatID, who.ID, what, until)
 	}, m.again)
 }
 
 func (m *Model) setAdmin(c *chat.Chat, who chat.Member, rights chat.Right, title string) tea.Cmd {
 	id := c.ID
-	ok := who.Name + " is an admin now"
+	ok := trf("%s is an admin now", who.Name)
 	if rights == 0 {
-		ok = who.Name + " is no longer an admin"
+		ok = trf("%s is no longer an admin", who.Name)
 	} else if who.Role == chat.Admin {
-		ok = "Rights changed"
+		ok = tr("Rights changed")
 	}
-	return m.do("Couldn't change the admin", ok, func(ctx context.Context) error {
+	return m.do(tr("Couldn't change the admin"), ok, func(ctx context.Context) error {
 		return m.backend.SetAdmin(ctx, id, who, rights, title)
 	}, m.again)
 }
 
 func (m *Model) demote(c *chat.Chat, who chat.Member) tea.Cmd {
-	return m.confirm("remove "+who.Name+" as admin?", "They stay in the group.", "remove as admin", func() tea.Cmd {
+	return m.confirm(trf("remove %s as admin?", who.Name), tr("They stay in the group."), tr("remove as admin"), func() tea.Cmd {
 		return m.setAdmin(c, who, 0, "")
 	})
 }
@@ -356,7 +368,7 @@ func (m *Model) rightsMenu(c *chat.Chat, who chat.Member) tea.Cmd {
 		}
 		v := have&r.Right != 0
 		on[r.Right] = &v
-		items = append(items, menuItem{label: r.Name, on: &v})
+		items = append(items, menuItem{label: tr(r.Name), on: &v})
 	}
 	save := func() tea.Cmd {
 		rights := who.Rights
@@ -367,12 +379,12 @@ func (m *Model) rightsMenu(c *chat.Chat, who chat.Member) tea.Cmd {
 			}
 		}
 		if rights == 0 {
-			return m.say("Pick at least one right, or use \"remove as admin\"", true)
+			return m.say(tr("Pick at least one right, or use \"remove as admin\""), true)
 		}
 		return m.setAdmin(c, who, rights, who.Title)
 	}
-	items = append(items, menuItem{label: "save", run: save}, menuItem{label: "cancel"})
-	return m.showMenu("what may "+who.Name+" do?", "Space switches a right on or off.", items...)
+	items = append(items, menuItem{label: tr("save"), run: save}, menuItem{label: tr("cancel")})
+	return m.showMenu(trf("what may %s do?", who.Name), tr("Space switches a right on or off."), items...)
 }
 
 func (m *Model) groupMenu(chatID int64) tea.Cmd {
@@ -382,60 +394,60 @@ func (m *Model) groupMenu(chatID int64) tea.Cmd {
 	}
 	var items []menuItem
 	add := func(label string, run func() tea.Cmd) { items = append(items, menuItem{label: label, run: run}) }
-	add("profile", func() tea.Cmd { return m.openProfile(chatID) })
+	add(tr("profile"), func() tea.Cmd { return m.openProfile(chatID) })
 	if m.members == nil && c.Kind == chat.Group {
-		add("members", func() tea.Cmd { return m.openMembers(chatID) })
+		add(tr("members"), func() tea.Cmd { return m.openMembers(chatID) })
 	}
 	if c.Can(chat.InviteUsers) {
-		add("new invite link", func() tea.Cmd {
+		add(tr("new invite link"), func() tea.Cmd {
 			var link string
-			return m.do("Couldn't make a link", "", func(ctx context.Context) (err error) {
+			return m.do(tr("Couldn't make a link"), "", func(ctx context.Context) (err error) {
 				link, err = m.backend.InviteLink(ctx, chatID)
 				return err
-			}, func() tea.Cmd { return tea.Batch(tea.SetClipboard(link), m.say("Copied "+link, false)) })
+			}, func() tea.Cmd { return tea.Batch(tea.SetClipboard(link), m.say(trf("Copied %s", link), false)) })
 		})
 	}
 	if c.Can(chat.ChangeInfo) {
-		add("change photo…", func() tea.Cmd { return m.changePhoto(chatID, c.Name) })
+		add(tr("change photo…"), func() tea.Cmd { return m.changePhoto(chatID, c.Name) })
 		if c.PhotoID != 0 {
-			add("remove photo…", func() tea.Cmd { return m.removePhoto(chatID, c.Name) })
+			add(tr("remove photo…"), func() tea.Cmd { return m.removePhoto(chatID, c.Name) })
 		}
-		add("rename…", func() tea.Cmd {
-			return m.ask("rename", "new name", c.Name, 128, func(name string) tea.Cmd {
+		add(tr("rename…"), func() tea.Cmd {
+			return m.ask(tr("rename"), tr("new name"), c.Name, 128, func(name string) tea.Cmd {
 				if name == "" || name == c.Name {
 					return nil
 				}
-				return m.do("Couldn't rename", "Renamed", func(ctx context.Context) error { return m.backend.Rename(ctx, chatID, name) }, m.reload)
+				return m.do(tr("Couldn't rename"), tr("Renamed"), func(ctx context.Context) error { return m.backend.Rename(ctx, chatID, name) }, m.reload)
 			})
 		})
-		add("change description…", func() tea.Cmd {
-			return m.ask("description", "replaces the current one; empty removes it", "", 255, func(about string) tea.Cmd {
+		add(tr("change description…"), func() tea.Cmd {
+			return m.ask(tr("description"), tr("replaces the current one; empty removes it"), "", 255, func(about string) tea.Cmd {
 				save := func() tea.Cmd {
-					return m.do("Couldn't change it", "Description changed", func(ctx context.Context) error {
+					return m.do(tr("Couldn't change it"), tr("Description changed"), func(ctx context.Context) error {
 						return m.backend.SetAbout(ctx, chatID, about)
 					}, nil)
 				}
 				if about == "" {
-					return m.confirm("remove the description?", "", "remove", save)
+					return m.confirm(tr("remove the description?"), "", tr("remove"), save)
 				}
 				return save()
 			})
 		})
 	}
 	if c.Kind == chat.Group && chat.OwnIDSpace(chatID) && c.Can(chat.BanUsers) {
-		add("slow mode…", func() tea.Cmd {
+		add(tr("slow mode…"), func() tea.Cmd {
 			var choices []menuItem
 			for _, s := range []struct {
 				label   string
 				seconds int
-			}{{"off", 0}, {"10 seconds", 10}, {"30 seconds", 30}, {"1 minute", 60}, {"5 minutes", 300}, {"15 minutes", 900}, {"1 hour", 3600}} {
+			}{{tr("off"), 0}, {tr("10 seconds"), 10}, {tr("30 seconds"), 30}, {tr("1 minute"), 60}, {tr("5 minutes"), 300}, {tr("15 minutes"), 900}, {tr("1 hour"), 3600}} {
 				choices = append(choices, menuItem{label: s.label, run: func() tea.Cmd {
-					return m.do("Couldn't change slow mode", "Slow mode: "+s.label, func(ctx context.Context) error {
+					return m.do(tr("Couldn't change slow mode"), trf("Slow mode: %s", s.label), func(ctx context.Context) error {
 						return m.backend.SetSlowMode(ctx, chatID, s.seconds)
 					}, nil)
 				}})
 			}
-			return m.showMenu("slow mode", "How long members wait between messages.", choices...)
+			return m.showMenu(tr("slow mode"), tr("How long members wait between messages."), choices...)
 		})
 	}
 	return m.showMenu(c.Name, "", items...)

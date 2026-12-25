@@ -21,9 +21,14 @@ import (
 )
 
 const (
-	maxFetches  = 6
-	maxPictures = 160 // kept in memory
-	maxPixels   = 50_000_000
+	maxFetches = 6
+	// maxPixels bounds the memory for decoding, 4 bytes for each. Pictures come
+	// from anyone, and maxFetches of them are decoded at once.
+	maxPixels = 16_000_000
+	// A picture which couldn't be loaded is tried again a few times, as the
+	// servers of files are sometimes slow to answer.
+	retryAfter = 8 * time.Second
+	maxTries   = 3
 
 	avatarCols, avatarRows = 4, 2
 )
@@ -43,11 +48,13 @@ func (s shape) fit(w, h, maxCols, maxRows int) (cols, rows int) {
 	return min(max(1, cols), maxCols), min(max(1, rows), maxRows)
 }
 
-// picture is one entry of the cache.
+// picture is one which is on the screen. Others are only in the memory cache, or
+// on disk.
 type picture struct {
 	img    image.Image // nil while loading or after an error
 	failed bool
-	used   int
+	tries  int
+	at     time.Time // of the last try
 }
 
 // placement is a picture which belongs on the screen now.
@@ -58,6 +65,8 @@ type placement struct {
 	x, y, w, h int
 	clip       image.Rectangle
 	motion     *chat.Message // set if there is a clip to play
+	// film is set where a round video plays.
+	film bool
 }
 
 type pictureMsg struct {
@@ -74,16 +83,27 @@ func (m *Model) fetch() tea.Cmd {
 	}
 	m.tick++
 	var cmds []tea.Cmd
+	visible := map[string]bool{}
 	for _, p := range m.placements() {
-		if have := m.pictures[p.key]; have != nil {
-			have.used = m.tick
+		visible[p.key] = true
+		img, ok := m.memory.Get(p.key) // also to count as used
+		tries := 0
+		if old := m.pictures[p.key]; old != nil && old.failed && old.tries < maxTries && time.Since(old.at) >= retryAfter {
+			tries = old.tries
+			delete(m.pictures, p.key)
+		}
+		if m.pictures[p.key] != nil {
+			continue
+		}
+		if ok {
+			m.pictures[p.key] = &picture{img: img}
 			continue
 		}
 		if m.fetching >= maxFetches {
 			continue
 		}
 		m.fetching++
-		m.pictures[p.key] = &picture{used: m.tick}
+		m.pictures[p.key] = &picture{tries: tries + 1, at: time.Now()}
 		w, h := p.w*m.cell.w, p.h*m.cell.h
 		cmds = append(cmds, func() tea.Msg {
 			ctx, cancel := context.WithTimeout(m.ctx, requestTimeout)
@@ -96,31 +116,34 @@ func (m *Model) fetch() tea.Cmd {
 			return pictureMsg{p.key, img, err}
 		})
 	}
-	m.evict()
+	for key, p := range m.pictures {
+		if (p.img != nil || p.failed) && !visible[key] {
+			delete(m.pictures, key) // a failed one gets new tries when it's back
+		}
+	}
 	return tea.Batch(cmds...)
 }
 
-func (m *Model) evict() {
-	for len(m.pictures) > maxPictures {
-		oldest, when := "", m.tick
-		for key, p := range m.pictures {
-			if p.used < when && (p.img != nil || p.failed) {
-				oldest, when = key, p.used
-			}
-		}
-		if oldest == "" {
-			return
-		}
-		delete(m.pictures, oldest)
+func (m *Model) gotPicture(msg pictureMsg) tea.Cmd {
+	m.fetching--
+	if msg.err == nil {
+		b := msg.img.Bounds()
+		m.memory.Put(msg.key, msg.img, int64(b.Dx()*b.Dy()*4))
 	}
+	p := m.pictures[msg.key]
+	if p == nil {
+		return nil
+	}
+	p.img, p.failed, p.at = msg.img, msg.err != nil, time.Now()
+	if p.failed && p.tries < maxTries {
+		return tea.Tick(retryAfter, func(time.Time) tea.Msg { return retryMsg{} })
+	}
+	return nil
 }
 
-func (m *Model) gotPicture(msg pictureMsg) {
-	m.fetching--
-	if p := m.pictures[msg.key]; p != nil {
-		p.img, p.failed = msg.img, msg.err != nil
-	}
-}
+// retryMsg comes when failed pictures may be tried again. Any message makes
+// fetch look at them.
+type retryMsg struct{}
 
 func (m *Model) has(key string) bool {
 	p := m.pictures[key]
@@ -131,18 +154,29 @@ func (m *Model) has(key string) bool {
 func (m *Model) images() []tea.Image {
 	var out []tea.Image
 	now := time.Now()
+	if s := m.spectrum(); s != nil && m.sharp && m.ringing() == nil { // a call would be under it
+		out = s.images(m.cell)
+	}
 	film, playing := m.movieImage()
 	for _, p := range m.placements() {
 		if playing && p.key == m.largeKey() {
 			out = append(out, film)
 			continue
 		}
+		if mv := m.play; p.film && mv != nil && mv.movie.img != nil && m.inPlace() {
+			clip := p.clip
+			out = append(out, tea.Image{Image: mv.movie.img, Key: fmt.Sprintf("round:%s#%d", p.key, mv.movie.shown),
+				X: p.x, Y: p.y, Width: p.w, Height: p.h, Clip: &clip})
+			continue
+		}
 		if p.motion != nil {
-			if c := m.clips[p.clipKey()]; c != nil && len(c.frames) > 0 {
+			if c := m.clips[p.clipKey()]; c != nil && c.frames != nil {
 				n, _ := c.frame(now, m.viewer != nil)
-				out = append(out, tea.Image{Image: c.frames[n], Key: fmt.Sprintf("%s#%d", p.clipKey(), n),
-					X: p.x, Y: p.y, Width: p.w, Height: p.h, Clip: &p.clip})
-				continue
+				if img := c.frames.Frame(n); img != nil {
+					out = append(out, tea.Image{Image: img, Key: fmt.Sprintf("%s#%d", p.clipKey(), n),
+						X: p.x, Y: p.y, Width: p.w, Height: p.h, Clip: &p.clip})
+					continue
+				}
 			}
 		}
 		if have := m.pictures[p.key]; have != nil && have.img != nil {
@@ -157,6 +191,21 @@ func avatarKey(id, photo int64) string { return fmt.Sprintf("avatar:%d:%d", id, 
 
 // placements lists all pictures on the screen, loaded or not.
 func (m *Model) placements() []placement {
+	out := m.placedBelow()
+	if m.ringing() == nil {
+		return out
+	}
+	for i := range out {
+		out[i].clip.Min.Y = max(out[i].clip.Min.Y, callHeight)
+	}
+	if p, ok := m.callPlacement(); ok {
+		out = append(out, p)
+	}
+	return out
+}
+
+// placedBelow are those which aren't about a call.
+func (m *Model) placedBelow() []placement {
 	var out []placement
 	side := m.sidebarWidth()
 	if side > 0 && m.sharp {
@@ -168,15 +217,18 @@ func (m *Model) placements() []placement {
 			}
 			id, photo := c.ID, c.PhotoID
 			out = append(out, placement{
-				key: avatarKey(id, c.PhotoID), round: true,
+				key:  avatarKey(id, c.PhotoID),
 				load: func(ctx context.Context) ([]byte, error) { return m.backend.Avatar(ctx, id, photo, false) },
 				x:    1, y: m.listTopRow() + (i-m.listTop)*chatRowHeight, w: avatarCols, h: avatarRows,
 				clip: image.Rect(0, m.listTopRow(), side, m.bodyHeight()),
 			})
 		}
 	}
-	if !m.paneVisible() || m.help || m.menu != nil || m.prompt != nil {
+	if !m.paneVisible() || m.help || m.prompt != nil {
 		return out
+	}
+	if m.menu != nil {
+		return append(out, m.whoPlacements()...)
 	}
 
 	inner := m.inner()
@@ -196,6 +248,9 @@ func (m *Model) placements() []placement {
 			big.motion = &msg
 		}
 		return append(out, big)
+	}
+	if m.keyShown != nil {
+		return out
 	}
 	if m.packs != nil {
 		if m.packs.open != nil {
@@ -235,6 +290,16 @@ func (m *Model) placements() []placement {
 	}
 	blank := max(0, c.height-len(c.lines))
 	clip := image.Rect(side+2, 1, side+2+c.width, 1+c.height)
+	for _, f := range c.faces {
+		y := f.line - c.offset
+		if y < 0 || y >= c.height {
+			continue
+		}
+		who, photo := f.who, f.photo
+		out = append(out, placement{key: fmt.Sprintf("face:%d:%d", who, photo),
+			load: func(ctx context.Context) ([]byte, error) { return m.backend.Avatar(ctx, who, photo, false) },
+			x:    side + 4, y: 1 + blank + y, w: 2, h: 1, clip: clip})
+	}
 	for _, p := range c.pics {
 		y := p.line - c.offset
 		if y+p.rows <= 0 || y >= c.height {
@@ -245,14 +310,31 @@ func (m *Model) placements() []placement {
 			continue
 		}
 		msg := c.msgs[i]
+		if p.web {
+			if msg.Web == nil || !msg.Web.Photo.HasPicture() {
+				continue
+			}
+			msg.File = msg.Web.Photo
+			out = append(out, placement{
+				key:  fmt.Sprintf("web:%s:%dx%d", msg.File.Key, p.cols, p.rows),
+				load: func(ctx context.Context) ([]byte, error) { return m.backend.Image(ctx, msg, false) },
+				x:    side + 2 + p.col, y: 1 + blank + y, w: p.cols, h: p.rows, clip: clip,
+			})
+			continue
+		}
 		var motion *chat.Message
 		if msg.File.Motion != "" {
 			motion = &msg
 		}
+		load := func(ctx context.Context) ([]byte, error) { return m.backend.Image(ctx, msg, false) }
+		if isRound(msg.File) {
+			w, h := p.cols*m.cell.w, p.rows*m.cell.h
+			load = func(ctx context.Context) ([]byte, error) { return m.firstFrame(ctx, msg, w, h) }
+		}
 		out = append(out, placement{
-			motion: motion,
-			key:    fmt.Sprintf("small:%s:%dx%d:%t", msg.File.Key, p.cols, p.rows, msg.File.Round), round: msg.File.Round,
-			load: func(ctx context.Context) ([]byte, error) { return m.backend.Image(ctx, msg, false) },
+			motion: motion, film: c.playsHere(&msg),
+			key: fmt.Sprintf("small:%s:%dx%d:%t", msg.File.Key, p.cols, p.rows, msg.File.Round), round: msg.File.Round,
+			load: load,
 			x:    side + 2 + p.col, y: 1 + blank + y, w: p.cols, h: p.rows, clip: clip,
 		})
 	}
@@ -280,7 +362,7 @@ func decode(raw []byte, w, h int, round bool) (image.Image, error) {
 		return nil, err
 	}
 	if conf.Width <= 0 || conf.Height <= 0 || conf.Width > maxPixels/conf.Height {
-		return nil, errors.New("the picture is too big")
+		return nil, errors.New(tr("the picture is too big"))
 	}
 	src, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {

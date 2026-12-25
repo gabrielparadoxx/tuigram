@@ -45,6 +45,7 @@ type entry struct {
 var (
 	ours = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	part = regexp.MustCompile(`^new-[0-9]+$`)
+	temp = regexp.MustCompile(`^tuigram-[0-9]+$`)
 )
 
 // Open uses dir, which is created if needed.
@@ -70,6 +71,23 @@ func Open(dir string, limit int64) (*Store, error) {
 	return s, nil
 }
 
+// Temp returns the folder in dir for files which are only needed for a while,
+// without what a crash left there. The usual one, /tmp, is often in memory.
+func Temp(dir string) (string, error) {
+	dir = filepath.Join(dir, "tmp")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	list, err := os.ReadDir(dir)
+	for _, e := range list {
+		if temp.MatchString(e.Name()) {
+			os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
+	}
+	return dir, err
+}
+
+// Size returns the bytes in use on disk.
 func (s *Store) Size() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -222,6 +240,7 @@ type Backend struct {
 	store *Store
 }
 
+// Wrap puts the cache in front of a backend.
 func Wrap(b chat.Backend, s *Store) *Backend { return &Backend{b, s} }
 
 func (b *Backend) bytes(key string, load func() ([]byte, error)) ([]byte, error) {
@@ -239,24 +258,27 @@ func (b *Backend) bytes(key string, load func() ([]byte, error)) ([]byte, error)
 	return data, err
 }
 
+// Image keeps the small and the large picture of a message.
 func (b *Backend) Image(ctx context.Context, m chat.Message, large bool) ([]byte, error) {
 	load := func() ([]byte, error) { return b.Backend.Image(ctx, m, large) }
-	if m.File == nil || m.File.Key == "" {
+	if m.File == nil || m.File.Key == "" || m.File.Private {
 		return load()
 	}
 	return b.bytes(fmt.Sprintf("image %s %t", m.File.Key, large), load)
 }
 
+// Avatar keeps profile photos. A new photo has another number.
 func (b *Backend) Avatar(ctx context.Context, id, photo int64, large bool) ([]byte, error) {
 	return b.bytes(fmt.Sprintf("avatar %d %d %t", id, photo, large), func() ([]byte, error) {
 		return b.Backend.Avatar(ctx, id, photo, large)
 	})
 }
 
+// Download keeps files which are played or shown, but not documents.
 func (b *Backend) Download(ctx context.Context, m chat.Message, to io.WriterAt) error {
 	on, mark := b.store.state()
 	// Documents are only downloaded to be saved, so they'd be there twice.
-	if f := m.File; !on || f == nil || f.Key == "" || f.Kind == chat.Document || f.Size > maxFile {
+	if f := m.File; !on || f == nil || f.Key == "" || f.Private || f.Kind == chat.Document || f.Size > maxFile {
 		return b.Backend.Download(ctx, m, to)
 	}
 	key := "file " + m.File.Key
@@ -281,9 +303,10 @@ func (b *Backend) Download(ctx context.Context, m chat.Message, to io.WriterAt) 
 	return nil
 }
 
+// Parts keeps every part on its own.
 func (b *Backend) Parts(m chat.Message) (func(context.Context, int64, int) ([]byte, error), error) {
 	parts, err := b.Backend.Parts(m)
-	if err != nil || m.File.Key == "" {
+	if err != nil || m.File.Key == "" || m.File.Private {
 		return parts, err
 	}
 	return func(ctx context.Context, offset int64, limit int) ([]byte, error) {

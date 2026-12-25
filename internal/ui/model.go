@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"tuigram/internal/audio"
+	"tuigram/internal/cache"
 	"tuigram/internal/chat"
 	"tuigram/internal/emoji"
 	"tuigram/internal/notify"
@@ -46,18 +48,6 @@ const (
 	onPicker
 )
 
-var folders = []struct {
-	name string
-	has  func(*chat.Chat) bool
-}{
-	{"all", func(c *chat.Chat) bool { return !c.Archived }},
-	{"unread", func(c *chat.Chat) bool { return !c.Archived && c.Unread > 0 }},
-	{"people", func(c *chat.Chat) bool { return !c.Archived && (c.Kind == chat.User || c.Kind == chat.Bot) }},
-	{"groups", func(c *chat.Chat) bool { return !c.Archived && c.Kind == chat.Group }},
-	{"channels", func(c *chat.Chat) bool { return !c.Archived && c.Kind == chat.Channel }},
-	{"archived", func(c *chat.Chat) bool { return c.Archived }},
-}
-
 type outgoing struct {
 	chatID   int64
 	id       int
@@ -66,11 +56,13 @@ type outgoing struct {
 	ents     []chat.Entity
 	typed    string // with the marks for formatting, to give it back
 	replyTo  int
+	quote    *chat.Excerpt // the part it answers, or nil
 	silent   bool
 	notified bool      // written in a notification
 	at       time.Time // zero for now
 	files    []chat.Upload
 	resend   *chat.File // a sticker or GIF
+	inline   *chat.InlineResult
 	percent  *atomic.Int32
 }
 
@@ -81,6 +73,7 @@ type Model struct {
 
 	width, height int
 	focus         focus
+	playerOn      bool // the player has the keys, over what has the focus
 	hideSidebar   bool
 	hideFolders   bool
 	help          bool
@@ -95,11 +88,16 @@ type Model struct {
 	toldTyping  int64
 	toldAt      time.Time
 	finder      *finder
+	calls       []chat.Call // ringing now
 	// reload states: one request at a time, with at most one more to follow.
 	reloading, reloadAgain bool
 	// Chats which sent something but aren't in the list, such as archived ones.
 	missing, ignored map[int64]bool
+	// aside are chats which are only open to look at, or for the comments on a
+	// post. They aren't in the list until we write there or join.
+	aside map[int64]bool
 
+	folders    []folder
 	folder     int
 	cursor     int64 // highlighted chat in the sidebar
 	bars       []scrollbar
@@ -113,7 +111,13 @@ type Model struct {
 	open     int // counts opened chats, to drop answers for a previous one
 	composer textarea.Model
 	replyTo  int
+	quote    *chat.Excerpt // set together with replyTo
+	held     *heldText
+	writing  *place // the mouse is selecting in the text field
 	drafts   map[int64]string
+	// topicDrafts are those in topics and comments, sync is for the others.
+	topicDrafts map[draftSpot]string
+	sync        draftSync
 
 	// Files waiting to be sent with the next message, by chat.
 	attachments map[int64][]chat.Upload
@@ -129,7 +133,10 @@ type Model struct {
 	shared      *sharedView
 	packs       *packsView
 	hint        *suggestion
+	assist      *assist
+	known       known
 	pickTab     int // the one to open next
+	keyShown    *keyView
 	menu        *menu
 	prompt      *prompt
 	zones       []zone
@@ -142,20 +149,31 @@ type Model struct {
 	pick       *picker
 	sets       []chat.StickerSet
 	usedEmojis []emoji.Emoji
+	// choices are the reactions allowed in the chats where we asked.
+	choices       map[int64][]chat.ReactionChoice
+	usedReactions []string
 
-	clips     map[string]*clip
-	ticking   bool
-	joined    bool // the terminal shows joined emojis as one
-	noMotion  bool
-	tempDir   string
-	tempCount int
+	clips         map[string]*clip
+	ticking       bool
+	joined        bool // the terminal shows joined emojis as one
+	joinedLetters bool // and letters of several characters
+	noMotion      bool
+	tempDir       string
+	privateDir    string
+	tempCount     int
 
 	palette  palette
 	cell     shape
 	sharp    bool // the terminal can show real pictures
 	pictures map[string]*picture
+	memory   *cache.Memory[image.Image]
 	fetching int
 	tick     int
+	// mentionAt is the mention we went to last.
+	mentionAt struct {
+		chat int64
+		id   int
+	}
 
 	outbox      []outgoing
 	nextPending int
@@ -171,6 +189,9 @@ type (
 		chats []chat.Chat
 		all   bool
 		err   error
+		// foldersErr is apart, as the chats are fine without them.
+		folders    []chat.Folder
+		foldersErr error
 	}
 	historyMsg struct {
 		open int
@@ -187,6 +208,7 @@ type (
 	clearNoticeMsg int
 )
 
+// New makes the interface for a backend. Run also starts it.
 func New(ctx context.Context, b chat.Backend) *Model {
 	ta := textarea.New()
 	ta.ShowLineNumbers = false
@@ -199,24 +221,24 @@ func New(ctx context.Context, b chat.Backend) *Model {
 	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
 	si := textinput.New()
 	si.Prompt = "/ "
-	si.Placeholder = "find a chat"
 	si.SetVirtualCursor(false)
 
 	pi := textinput.New()
-	pi.Prompt = "file: "
-	pi.Placeholder = "~/Pictures/… (tab completes)"
 	pi.SetVirtualCursor(false)
 
 	m := &Model{
 		ctx: ctx, backend: b, composer: ta, search: si, path: pi,
 		termFocused: true, online: true,
-		attachments: map[int64][]chat.Upload{}, typing: map[int64]map[string]typist{}, hideFolders: true, chatLimit: chatPage, pictures: map[string]*picture{}, clips: map[string]*clip{},
+		attachments: map[int64][]chat.Upload{}, typing: map[int64]map[string]typist{}, hideFolders: true, chatLimit: chatPage, pictures: map[string]*picture{}, memory: cache.NewMemory[image.Image](DefaultMemoryMB * 1_000_000), clips: map[string]*clip{},
 		cell:    shape{10, 20},
 		sound:   audio.Settings{Speed: 1, Volume: 100},
-		missing: map[int64]bool{}, ignored: map[int64]bool{}, drafts: map[int64]string{},
+		missing: map[int64]bool{}, ignored: map[int64]bool{}, aside: map[int64]bool{}, drafts: map[int64]string{},
+		folders: folders, topicDrafts: map[draftSpot]string{}, sync: newDraftSync(),
+		choices:     map[int64][]chat.ReactionChoice{},
 		nextPending: firstPendingID,
 	}
 	m.applyTheme()
+	m.fieldNames()
 	return m
 }
 
@@ -224,8 +246,12 @@ func New(ctx context.Context, b chat.Backend) *Model {
 func Run(ctx context.Context, b chat.Backend, opts Options) error {
 	m := New(ctx, b)
 	m.opts = opts
+	m.palette.accent = opts.Settings.Accent
+	m.applyTheme()
+	m.memory.SetLimit(int64(opts.Settings.MemoryMB) * 1_000_000)
+	sweepPrivate(privateRoot)
 	defer m.cleanup()
-	m.joined = joinsEmojis()
+	m.joined, m.joinedLetters = joins()
 	_, err := tea.NewProgram(m, tea.WithContext(ctx), tea.WithImageProtocol(opts.Images)).Run()
 	if errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
 		return ctx.Err()
@@ -233,6 +259,7 @@ func Run(ctx context.Context, b chat.Backend, opts Options) error {
 	return err
 }
 
+// Init returns the first commands, as Bubble Tea asks for.
 func (m *Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{m.reload(), m.listen(), m.responses(), askColors(), tea.RequestImageSupport}
 	if m.joined {
@@ -258,21 +285,27 @@ func (m *Model) reload() tea.Cmd {
 			return chatsMsg{err: err}
 		}
 		archived, err := m.backend.Chats(ctx, true, limit)
-		return chatsMsg{append(chats, archived...), len(chats) < limit && len(archived) < limit, err}
+		if err != nil {
+			return chatsMsg{err: err}
+		}
+		return m.withFolders(ctx, chatsMsg{chats: append(chats, archived...), all: len(chats) < limit && len(archived) < limit})
 	}
 }
 
 // moreChats loads more once the end of the list is near.
 func (m *Model) moreChats() tea.Cmd {
-	if m.allChats || m.reloading || !m.chatsLoaded || m.search.Value() != "" || m.folder == 1 {
+	if m.allChats || m.reloading || !m.chatsLoaded || m.search.Value() != "" || m.folder == unreadFolder {
 		return nil
+	}
+	if f := m.folders[m.folder].from; f != nil && !f.ByKind() {
+		return nil // it's complete
 	}
 	l := m.listed()
 	if i := slices.IndexFunc(l, func(c *chat.Chat) bool { return c.ID == m.cursor }); i < len(l)-5 && m.listTop+m.listRows() < len(l)-5 {
 		return nil
 	}
 	m.chatLimit += chatPage
-	return tea.Batch(m.say("Loading more chats…", false), m.reload())
+	return tea.Batch(m.say(tr("Loading more chats…"), false), m.reload())
 }
 
 func (m *Model) listen() tea.Cmd {
@@ -319,8 +352,14 @@ func (m *Model) sendNext() tea.Cmd {
 		return nil
 	}
 	o := m.outbox[0]
-	to := chat.Target{Chat: o.chatID, Topic: o.topic, ReplyTo: o.replyTo, Silent: o.silent, At: o.at}
+	to := chat.Target{Chat: o.chatID, Topic: o.topic, ReplyTo: o.replyTo, Quote: o.quote, Silent: o.silent, At: o.at}
 	return func() tea.Msg {
+		if o.inline != nil {
+			ctx, cancel := context.WithTimeout(m.ctx, requestTimeout)
+			defer cancel()
+			msg, err := m.backend.SendInline(ctx, to, *o.inline)
+			return sentMsg{[]chat.Message{msg}, err}
+		}
 		if o.resend != nil {
 			ctx, cancel := context.WithTimeout(m.ctx, requestTimeout)
 			defer cancel()
@@ -388,13 +427,15 @@ func (m *Model) fail(what string, err error) tea.Cmd {
 		return nil
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		err = errors.New("Telegram didn't answer in time")
+		err = errors.New(tr("Telegram didn't answer in time"))
 	}
-	return m.say(what+": "+err.Error(), true)
+	return m.say(what+": "+tr(err.Error()), true)
 }
 
 // Updates.
 
+// Update handles one message. It must never wait: anything slow goes into a
+// tea.Cmd, whose result comes back here as another message.
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	switch msg := msg.(type) {
@@ -417,12 +458,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.CellWidth > 0 && msg.CellHeight > 0 {
 			m.cell = shape{msg.CellWidth, msg.CellHeight}
 		}
-		m.conv.cell = m.cell
+		m.conv.cell, m.conv.sharp, m.conv.previews = m.cell, m.sharp, m.opts.Settings.Previews
 		if m.conv.chat != nil {
 			m.conv.layout()
 		}
 	case pictureMsg:
-		m.gotPicture(msg)
+		cmd = m.gotPicture(msg)
 	case profileMsg:
 		m.gotProfile(msg)
 	case playMsg:
@@ -443,9 +484,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = m.gotRecording(msg)
 	case savedMsg:
 		if msg.err != nil {
-			cmd = m.fail("Couldn't save the file", msg.err)
+			cmd = m.fail(tr("Couldn't save the file"), msg.err)
 		} else {
-			cmd = m.say("Saved to "+msg.path, false)
+			cmd = m.say(trf("Saved to %s", msg.path), false)
 		}
 	case browsedMsg:
 		cmd = m.gotBrowsed(msg)
@@ -463,6 +504,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = m.findSuggestions(msg.view)
 	case suggestedMsg:
 		msg.view.files = merge(msg.view.files, msg.files)
+	case callerMsg:
+		m.gotCaller(msg)
+	case callOverMsg:
+		m.endCall(int64(msg))
+	case commandsMsg:
+		cmd = m.gotCommands(msg)
+	case peopleTickMsg:
+		cmd = m.findPeople(msg.view)
+	case peopleMsg:
+		cmd = m.gotPeople(msg)
+	case inlineTickMsg:
+		cmd = m.askInline(msg.view, "")
+	case inlineMsg:
+		m.gotInline(msg)
 	case packsMsg:
 		msg.view.loading, msg.view.sets, msg.view.err = false, msg.sets, msg.err
 	case packMsg:
@@ -493,24 +548,39 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.BlurMsg:
 		m.termFocused = false
 	case tea.KeyPressMsg:
-		cmd = m.key(msg)
+		if k, ok := m.opts.Keys.swap(msg, m.isTyping()); ok {
+			cmd = m.key(k)
+		}
 	case tea.MouseWheelMsg:
 		cmd = m.wheel(msg.Mouse())
 	case tea.MouseClickMsg:
-		m.drag = nil // in case the release got lost
-		if msg.Button == tea.MouseLeft {
+		m.drag, m.writing = nil, nil // in case the release got lost
+		m.letGo()
+		if msg.Button == tea.MouseLeft && (m.ringing() == nil || msg.Y >= callHeight) {
 			if c, ok := m.grab(msg.X, msg.Y); ok {
 				cmd = c
+				break
+			}
+			m.composer.ClearSelection()
+			if m.hold(msg.Mouse()) {
 				break
 			}
 		}
 		cmd = m.click(msg.Mouse())
 	case tea.MouseMotionMsg:
-		if m.drag != nil {
+		if s := m.spectrum(); s != nil && s.drag != noPart {
+			m.dragSpectrum(msg.Mouse())
+		} else if m.drag != nil {
 			cmd = m.dragTo(msg.Y)
+		} else {
+			cmd = m.stretch(msg.Mouse())
 		}
 	case tea.MouseReleaseMsg:
 		m.drag = nil
+		if s := m.spectrum(); s != nil {
+			s.drag = noPart
+		}
+		cmd = m.release()
 	case chatsMsg:
 		cmd = m.gotChats(msg)
 	case historyMsg:
@@ -521,8 +591,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = tea.Batch(m.respond(notify.Response(msg)), m.responses())
 	case readMsg:
 		if msg.err != nil {
-			cmd = m.fail("Couldn't mark the chat as read", msg.err)
+			cmd = m.fail(tr("Couldn't mark the chat as read"), msg.err)
 		}
+	case draftTickMsg:
+		cmd = m.draftTick(msg)
+	case draftSavedMsg:
+		cmd = m.draftSaved(msg)
 	case eventMsg:
 		cmd = tea.Batch(m.event(msg.event), m.listen())
 	case clearNoticeMsg:
@@ -532,9 +606,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	default: // pastes and cursor blinks
 		cmd = m.input(msg)
 	}
-	hint := m.suggest()
+	m.dropPreview()
+	hint := tea.Batch(m.suggest(), m.updateAssist())
 	m.resize()
-	return m, tea.Batch(cmd, hint, m.markRead(), m.project(), m.fetch(), m.animate())
+	return m, tea.Batch(cmd, hint, m.watchDraft(), m.markRead(), m.markMentions(), m.project(), m.fetch(), m.animate())
 }
 
 func (m *Model) gotChats(msg chatsMsg) tea.Cmd {
@@ -542,14 +617,21 @@ func (m *Model) gotChats(msg chatsMsg) tea.Cmd {
 	again := m.reloadAgain
 	m.reloadAgain = false
 	if msg.err != nil {
-		return m.fail("Couldn't load the chats", msg.err)
+		return m.fail(tr("Couldn't load the chats"), msg.err)
 	}
 	m.chatsLoaded, m.allChats = true, msg.all
+	var start tea.Cmd
+	if msg.foldersErr != nil {
+		start = m.fail(tr("Couldn't load your folders"), msg.foldersErr)
+	} else {
+		m.setFolders(msg.folders)
+	}
 	m.chats = m.chats[:0]
 	listed := false
 	for _, c := range msg.chats {
 		delete(m.missing, c.ID)
 		delete(m.ignored, c.ID)
+		delete(m.aside, c.ID) // we are in it
 		p := &c
 		if m.conv.chat != nil && m.conv.chat.ID == c.ID {
 			*m.conv.chat = c // the conversation keeps its pointer
@@ -566,13 +648,13 @@ func (m *Model) gotChats(msg chatsMsg) tea.Cmd {
 	}
 	clear(m.missing)
 	m.sortChats()
+	m.firstDrafts(msg.chats)
 	if m.cursor == 0 && len(m.chats) > 0 {
 		m.cursor = m.chats[0].ID
 	}
-	var start tea.Cmd
 	if r := m.opts.Open; r.Chat != 0 {
 		m.opts.Open = notify.Response{}
-		start = m.openNotified(r)
+		start = tea.Batch(start, m.openNotified(r))
 	}
 	if again {
 		return tea.Batch(start, m.reload())
@@ -587,7 +669,7 @@ func (m *Model) gotHistory(msg historyMsg) tea.Cmd {
 	c := &m.conv
 	c.loading = false
 	if msg.err != nil {
-		return m.fail("Couldn't load messages", msg.err)
+		return m.fail(tr("Couldn't load messages"), msg.err)
 	}
 	switch q := msg.q; {
 	case q.Around != 0:
@@ -599,9 +681,9 @@ func (m *Model) gotHistory(msg historyMsg) tea.Cmd {
 		c.goTo = 0
 		if _, ok := c.find(at); !ok {
 			if len(c.msgs) == 0 {
-				return tea.Batch(m.say("That message is gone", true), m.toNewest())
+				return tea.Batch(m.say(tr("That message is gone"), true), m.toNewest())
 			}
-			return m.say("That message is gone", true)
+			return m.say(tr("That message is gone"), true)
 		}
 		c.choose(at)
 		// In the middle, to see what was around it.
@@ -671,25 +753,25 @@ func (m *Model) gotSent(msg sentMsg) tea.Cmd {
 			m.composer.SetValue(joinDraft(typed, m.composer.Value()))
 			m.composer.MoveToEnd()
 			if m.replyTo == 0 {
-				m.replyTo = o.replyTo
+				m.replyTo, m.quote = o.replyTo, o.quote
 			}
 		} else {
-			m.drafts[o.chatID] = joinDraft(typed, m.drafts[o.chatID])
+			m.keepDraft(o.chatID, o.topic, joinDraft(typed, m.draftOf(o.chatID, o.topic)))
 		}
 		m.quitting = false
-		cmd = m.fail("Message not confirmed, check before resending", msg.err)
+		cmd = m.fail(tr("Message not confirmed, check before resending"), msg.err)
 		if o.notified && m.opts.Notify != nil { // nobody may be looking here
-			name, notifier := "the chat", m.opts.Notify
+			name, notifier := tr("the chat"), m.opts.Notify
 			if c := m.chat(o.chatID); c != nil {
 				name = c.Name
 			}
 			cmd = tea.Batch(cmd, func() tea.Msg {
-				notifier.Tell("tuigram", "Your reply to "+name+" may not have arrived. Its text is in the chat.")
+				notifier.Tell("tuigram", trf("Your reply to %s may not have arrived. Its text is in the chat.", name))
 				return nil
 			})
 		}
 	} else if !o.at.IsZero() {
-		cmd = m.say("It will be sent "+momentName(o.at)+"; ctrl+t shows what is waiting", false)
+		cmd = m.say(trf("It will be sent %s; ctrl+t shows what is waiting", momentName(o.at)), false)
 	} else {
 		for _, x := range msg.msgs {
 			m.added(x)
@@ -699,7 +781,7 @@ func (m *Model) gotSent(msg sentMsg) tea.Cmd {
 		m.conv.layout()
 	}
 	if m.quitting && len(m.outbox) == 0 {
-		return tea.Quit
+		return m.leave()
 	}
 	return tea.Batch(cmd, m.sendNext())
 }
@@ -721,14 +803,22 @@ func (m *Model) added(msg chat.Message) (known bool) {
 	if c == nil {
 		return false
 	}
+	// Something was said: the chat goes into the list, unless we only look at
+	// the comments in it.
+	if m.conv.post == nil || m.conv.chat != c {
+		delete(m.aside, c.ID)
+	}
 	if msg.ID > c.LastID {
 		c.LastID, c.Last, c.Preview = msg.ID, msg.Date, msg.Preview(c.Kind)
 		if !msg.Out {
 			c.Unread++
 		}
+		if msg.Mention {
+			c.Mentions++
+		}
 		m.sortChats()
 	}
-	if m.conv.chat == c && !m.conv.gap && (m.conv.topic == 0 || m.conv.topic == msg.Topic) {
+	if m.conv.chat == c && !m.conv.gap && (m.conv.topic == 0 || m.conv.topic == msg.Topic || m.conv.post != nil && msg.Thread == m.conv.topic) {
 		m.conv.put(msg)
 		m.conv.layout()
 	}
@@ -749,10 +839,22 @@ func (m *Model) event(e chat.Event) tea.Cmd {
 		return m.notify(e.Message)
 	case chat.Typing:
 		return m.gotTyping(e)
+	case chat.Call:
+		return m.gotCall(e)
+	case chat.CallEnded:
+		m.endCall(e.ID)
 	case chat.MuteChanged:
 		if ch := m.chat(e.ChatID); ch != nil {
 			ch.Muted = e.Muted
 		}
+	case chat.ReactionsChanged:
+		m.gotReactions(e)
+	case chat.MentionsRead:
+		return m.gotMentionsRead(e)
+	case chat.DraftChanged:
+		m.gotDraft(e.ChatID, e.Text)
+	case chat.Notice:
+		return m.say(e.Text, true)
 	case chat.ChatsChanged:
 		return m.reload()
 	case chat.PollChanged:
@@ -772,7 +874,10 @@ func (m *Model) event(e chat.Event) tea.Cmd {
 			ch.Preview = e.Message.Preview(ch.Kind)
 		}
 		if c.chat == ch {
-			if _, ok := c.find(e.Message.ID); ok {
+			if i, ok := c.find(e.Message.ID); ok {
+				if e.Message.PartialReactions {
+					e.Message.Reactions = chat.KeepMine(e.Message.Reactions, c.msgs[i].Reactions)
+				}
 				c.put(e.Message)
 				c.layout()
 			}
@@ -783,6 +888,9 @@ func (m *Model) event(e chat.Event) tea.Cmd {
 		}
 		if c.chat != nil && affects(c.chat.ID) {
 			for _, id := range e.IDs {
+				if i, ok := c.find(id); ok && c.msgs[i].Mention {
+					m.sawMention(&c.msgs[i])
+				}
 				c.remove(id)
 				if id == m.replyTo {
 					m.replyTo = 0
@@ -854,15 +962,21 @@ func (m *Model) listed() []*chat.Chat {
 	query := strings.ToLower(strings.TrimSpace(m.search.Value()))
 	var out []*chat.Chat
 	for _, c := range m.chats {
+		if m.aside[c.ID] || c.Outside { // only looked at, not joined
+			continue
+		}
 		if query != "" {
-			if strings.Contains(strings.ToLower(c.Name), query) {
+			if strings.Contains(strings.ToLower(c.Name), query) || strings.Contains(strings.ToLower(at(c.Username)), query) {
 				out = append(out, c)
 			}
 			continue // a search looks in all folders
 		}
-		if folders[m.folder].has(c) || (c == m.conv.chat && m.folder == 1) {
+		if m.shows(c) {
 			out = append(out, c)
 		}
+	}
+	if query == "" {
+		m.inFolderOrder(out)
 	}
 	return out
 }
@@ -880,6 +994,9 @@ func (m *Model) openChat(id int64) tea.Cmd {
 		return m.compose()
 	}
 	cmd := m.show(c, nil, 0)
+	if c.Secret != nil && c.Secret.State == chat.SecretAsked {
+		return tea.Batch(cmd, m.secretMenu(c))
+	}
 	if c.Forum {
 		return tea.Batch(cmd, m.openTopics())
 	}
@@ -887,16 +1004,19 @@ func (m *Model) openChat(id int64) tea.Cmd {
 }
 
 func (o outgoing) message() chat.Message {
-	m := chat.Message{ID: o.id, ChatID: o.chatID, Sender: "You", SenderID: -1, Text: o.text, Entities: o.ents, Topic: o.topic,
+	m := chat.Message{ID: o.id, ChatID: o.chatID, Sender: tr("You"), SenderID: -1, Text: o.text, Entities: o.ents, Topic: o.topic,
 		ReplyTo: o.replyTo, Date: time.Now(), Out: true, Pending: true}
+	if o.quote != nil {
+		m.Quoted = chat.CleanLine(o.quote.Text)
+	}
 	if len(o.files) > 0 {
-		m.Media = "sending " + uploadNames(o.files)
+		m.Media = trf("sending %s", uploadNames(o.files))
 		if o.percent != nil && o.percent.Load() > 0 {
 			m.Media += fmt.Sprintf(" %d%%", o.percent.Load())
 		}
 	}
-	if o.resend != nil {
-		m.Media = "sending"
+	if o.resend != nil || o.inline != nil {
+		m.Media = tr("sending")
 	}
 	return m
 }
@@ -910,7 +1030,7 @@ func uploadNames(files []chat.Upload) string {
 
 func uploadName(up chat.Upload) string {
 	if up.Voice {
-		return "voice message " + clock(up.Duration)
+		return trf("voice message %s", clock(up.Duration))
 	}
 	return chat.CleanLine(filepath.Base(up.Path))
 }
@@ -971,7 +1091,7 @@ func (m *Model) sendWith(silent bool, at time.Time) tea.Cmd {
 		m.sendAfterPaste = true
 		return nil
 	}
-	o := outgoing{chatID: m.conv.chat.ID, topic: m.conv.topic, text: text, ents: ents, typed: typed, replyTo: m.replyTo, silent: silent, at: at}
+	o := outgoing{chatID: m.conv.chat.ID, topic: m.conv.topic, text: text, ents: ents, typed: typed, replyTo: m.replyTo, quote: m.quoted(), silent: silent, at: at}
 	limit := maxMessage
 	if files, ok := m.attached(); ok {
 		o.files, limit = files, maxCaption
@@ -980,7 +1100,7 @@ func (m *Model) sendWith(silent bool, at time.Time) tea.Cmd {
 		return nil
 	}
 	if n := len(utf16.Encode([]rune(text))); n > limit {
-		return m.say(fmt.Sprintf("Too long: %d of %d characters", n, limit), true)
+		return m.say(trf("Too long: %d of %d characters", n, limit), true)
 	}
 	delete(m.attachments, o.chatID)
 	m.composer.Reset()
@@ -1051,9 +1171,9 @@ func (m *Model) uploadTick() tea.Cmd {
 func (m *Model) quit() tea.Cmd {
 	if len(m.outbox) > 0 && !m.quitting {
 		m.quitting = true
-		return m.say("Finishing sending, then quitting. Quit again to leave now.", false)
+		return m.say(tr("Finishing sending, then quitting. Quit again to leave now."), false)
 	}
-	return tea.Quit
+	return m.leave()
 }
 
 // Keys.
@@ -1062,6 +1182,12 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	switch k.String() {
 	case "ctrl+c", "ctrl+q":
 		return m.quit()
+	case "alt+d":
+		if m.ringing() != nil {
+			return m.decline()
+		}
+	case "ctrl+b": // also while writing
+		return m.toggleSidebar()
 	}
 	if m.record != nil {
 		return m.keyRecording(k)
@@ -1095,8 +1221,13 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return m.keyPrompt(k)
 	case m.menu != nil:
 		return m.keyMenu(k)
+	case m.playerOn && m.play != nil:
+		return m.keyPlayerPane(k)
 	case m.viewer != nil:
 		return m.keyViewer(k)
+	case m.keyShown != nil:
+		m.keyShown = nil
+		return nil
 	case m.packs != nil:
 		return m.keyPacks(k)
 	case m.shared != nil:
@@ -1144,6 +1275,11 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "n":
 		return m.newMenu()
+	case "@":
+		if m.focus == onMessages && m.conv.chat != nil {
+			return m.nextMention(m.conv.chat.ID)
+		}
+		return m.nextMention(m.cursor)
 	case "M", "A":
 		c := m.chat(m.cursor)
 		if m.focus == onMessages {
@@ -1159,17 +1295,13 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 	case "a":
 		m.noMotion = !m.noMotion
 		if m.noMotion {
-			return m.say("GIFs stand still now", false)
+			return m.say(tr("GIFs stand still now"), false)
 		}
-		return m.say("GIFs play now", false)
-	case "1", "2", "3", "4", "5", "6":
-		m.folder = int(k.String()[0] - '1')
-		m.search.Reset()
-		m.listTop = 0
-		if l := m.listed(); len(l) > 0 && !slices.ContainsFunc(l, func(c *chat.Chat) bool { return c.ID == m.cursor }) {
-			m.cursor = l[0].ID
-		}
-		return nil
+		return m.say(tr("GIFs play now"), false)
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		return m.chooseFolder(int(k.String()[0] - '1'))
+	case "F":
+		return m.folderMenu()
 	case "i":
 		return m.compose()
 	case "ctrl+r":
@@ -1281,10 +1413,11 @@ func (m *Model) keySearch(k tea.KeyPressMsg) tea.Cmd {
 	case "up", "ctrl+p":
 		m.moveCursor(-1)
 		return nil
+	case "tab":
+		return m.lookFurther()
 	case "enter":
-		l := m.listed()
-		if len(l) == 0 { // maybe someone we have no chat with yet
-			return m.findChats(strings.TrimSpace(m.search.Value()))
+		if len(m.listed()) == 0 { // maybe someone we have no chat with yet
+			return m.lookFurther()
 		}
 		m.moveCursor(0)
 		m.search.Reset()
@@ -1319,15 +1452,23 @@ func (m *Model) keyMessages(k tea.KeyPressMsg) tea.Cmd {
 		return m.mark()
 	case "t":
 		return m.openTopics()
+	case "+":
+		return m.reactMenu()
+	case "S":
+		return m.showReaders(m.selected())
 	case "/", "ctrl+f":
 		if c.chat != nil {
 			return m.askSearch(c.chat.ID)
+		}
+	case "c":
+		if msg := m.selected(); msg != nil && msg.CanComment && c.post == nil {
+			return m.openComments(*msg)
 		}
 	case "e":
 		if msg := m.selected(); msg != nil && canEdit(msg) {
 			return m.startEdit(*msg)
 		}
-		return m.say("Pick one of your own messages to edit", false)
+		return m.say(tr("Pick one of your own messages to edit"), false)
 	case "d":
 		if msg := m.selected(); msg != nil && len(c.marked) == 0 && m.canDelete(msg) {
 			return m.askDelete(*msg)
@@ -1335,7 +1476,7 @@ func (m *Model) keyMessages(k tea.KeyPressMsg) tea.Cmd {
 		if list := m.picked(); len(c.marked) > 0 && !slices.ContainsFunc(list, func(msg chat.Message) bool { return !m.canDelete(&msg) }) {
 			return m.askDelete(list...)
 		}
-		return m.say("Pick a message you can delete", false)
+		return m.say(tr("Pick a message you can delete"), false)
 	case "ctrl+d", "pgdown":
 		c.scroll(max(1, c.height/2))
 	case "ctrl+u", "pgup":
@@ -1351,30 +1492,29 @@ func (m *Model) keyMessages(k tea.KeyPressMsg) tea.Cmd {
 	case "r":
 		i, ok := c.find(c.selected)
 		if !ok {
-			return m.say("Pick a message with j and k first", false)
+			return m.say(tr("Pick a message with j and k first"), false)
 		}
 		if c.msgs[i].Pending || c.msgs[i].Service || !c.chat.CanSend {
-			return m.say("Can't reply to this", false)
+			return m.say(tr("Can't reply to this"), false)
 		}
-		m.replyTo = c.selected
+		m.replyTo, m.quote = c.selected, nil
 		return m.compose()
 	case "y":
 		if i, ok := c.find(c.selected); ok && c.msgs[i].Text != "" {
-			return tea.Batch(tea.SetClipboard(c.msgs[i].Text), m.say("Copied", false))
+			return tea.Batch(tea.SetClipboard(c.msgs[i].Text), m.say(tr("Copied"), false))
 		}
 	case "p":
 		if c.chat == nil {
 			return nil
 		}
-		if msg := m.selected(); msg != nil && !msg.Out && c.chat.Kind == chat.Group {
-			return m.openProfile(msg.SenderID)
-		}
+		// That of the chat, with what was shared in it. The sender's is in
+		// the menu of the message.
 		return m.openProfile(c.chat.ID)
 	case "s":
 		if msg := m.selected(); msg != nil {
 			return m.save(*msg)
 		}
-		return m.say("Pick a message with j and k first", false)
+		return m.say(tr("Pick a message with j and k first"), false)
 	case "enter", "o":
 		if msg := m.selected(); msg != nil && msg.File != nil {
 			return m.openFile(*msg)
@@ -1384,12 +1524,18 @@ func (m *Model) keyMessages(k tea.KeyPressMsg) tea.Cmd {
 			}
 		}
 		if k.String() == "enter" {
+			if s := c.chat; s != nil && s.Secret != nil && s.Secret.State == chat.SecretAsked {
+				return m.secretMenu(s)
+			}
 			return m.compose()
 		}
 	case "h", "left", "esc":
 		if len(c.marked) > 0 {
 			m.unmark()
 			return nil
+		}
+		if c.back != nil {
+			return m.jump(*c.back)
 		}
 		c.selected = 0
 		c.layout()
@@ -1411,6 +1557,10 @@ func (m *Model) keyComposer(k tea.KeyPressMsg) tea.Cmd {
 	case "enter":
 		return m.send()
 	case "esc":
+		if m.composer.HasSelection() {
+			m.composer.ClearSelection()
+			return nil
+		}
 		if m.editing != 0 {
 			m.stopEdit()
 			return nil
@@ -1425,6 +1575,9 @@ func (m *Model) keyComposer(k tea.KeyPressMsg) tea.Cmd {
 		}
 		return m.setFocus(onMessages)
 	case "tab":
+		if m.play != nil && m.playerRows() > 0 {
+			return m.focusPlayer() // then on to the sidebar
+		}
 		return m.setFocus(onSidebar)
 	case "ctrl+o":
 		return m.setFocus(onPath)
@@ -1447,8 +1600,8 @@ func (m *Model) keyComposer(k tea.KeyPressMsg) tea.Cmd {
 		m.conv.scroll(max(1, m.conv.height/2))
 		return m.older()
 	}
-	before := m.composer.Value()
-	cmd := m.input(k)
+	before, selected := m.composer.Value(), m.composer.SelectedText()
+	cmd := tea.Batch(m.input(k), m.copySelected(selected))
 	if m.composer.Value() != before {
 		return tea.Batch(cmd, m.tellTyping())
 	}
@@ -1492,9 +1645,9 @@ func (m *Model) wheel(e tea.Mouse) tea.Cmd {
 	if e.X >= m.sidebarWidth() {
 		switch {
 		case m.menu != nil:
-			m.menu.cursor = min(max(0, m.menu.cursor+by), len(m.menu.items)-1)
+			m.menu.move(by)
 			return nil
-		case m.prompt != nil || m.viewer != nil:
+		case m.prompt != nil || m.viewer != nil || m.keyShown != nil:
 			return nil
 		case m.packs != nil:
 			if p := m.packs.open; p != nil {
@@ -1521,6 +1674,8 @@ func (m *Model) wheel(e tea.Mouse) tea.Cmd {
 			return nil
 		case m.covered():
 			return nil
+		case m.assistHeight() > 0 && e.Y >= m.conv.height+2 && e.Y < m.conv.height+2+m.assistHeight():
+			return m.moveAssist(by * m.assistCols())
 		case m.pick != nil && e.Y >= m.conv.height+2 && e.Y < m.conv.height+2+m.pickerHeight():
 			_, _, cols, _ := m.grid()
 			m.movePick(by * cols)
@@ -1535,6 +1690,10 @@ func (m *Model) wheel(e tea.Mouse) tea.Cmd {
 		}
 		return nil
 	}
+	if m.overText(e.Y) {
+		m.scrollText(3 * by)
+		return nil
+	}
 	m.conv.scroll(3 * by)
 	return m.older()
 }
@@ -1543,6 +1702,9 @@ func (m *Model) click(e tea.Mouse) tea.Cmd {
 	right := e.Button == tea.MouseRight
 	if e.Button != tea.MouseLeft && !right {
 		return nil
+	}
+	if m.playerOn && e.Y != m.height-1 && (e.Y != m.bodyHeight() || m.playerRows() == 0) {
+		m.leavePlayer() // a click elsewhere takes the keys back, but not on its hints
 	}
 	if z, ok := m.zoneAt(e.X, e.Y); ok {
 		if !right {
@@ -1558,8 +1720,12 @@ func (m *Model) click(e tea.Mouse) tea.Cmd {
 	if e.X >= m.sidebarWidth() && m.covered() {
 		switch { // a click beside the content closes it, one layer at a time
 		case m.prompt != nil:
+		case m.spectrum() != nil: // beside the square is no reason to close it
+			if !right {
+				m.clickSpectrum(e)
+			}
 		case m.menu != nil:
-			m.menu = nil
+			m.menu = m.menu.back
 		case isMovie(m.viewer) && !right:
 			return m.toggleMovie()
 		case m.inAlbum() && len(m.profile.photos) > 1:
@@ -1573,7 +1739,7 @@ func (m *Model) click(e tea.Mouse) tea.Cmd {
 			}
 		case m.viewer != nil:
 			m.viewer = nil
-		case m.packs != nil, m.shared != nil, m.profile != nil, m.members != nil, m.finder != nil: // too easy to hit by accident
+		case m.keyShown != nil, m.packs != nil, m.shared != nil, m.profile != nil, m.members != nil, m.finder != nil: // too easy to hit by accident
 		default:
 			m.help = false
 		}
@@ -1600,10 +1766,14 @@ func (m *Model) click(e tea.Mouse) tea.Cmd {
 		if e.Y < m.conv.height+2+m.pickerHeight()+m.suggestHeight() {
 			return nil
 		}
-		return m.compose()
+		path := m.focus == onPath
+		cmd := m.compose()
+		if !right && !path && m.focus == onComposer {
+			m.holdWriting(e)
+		}
+		return cmd
 	}
-	line := e.Y - 1 + m.conv.offset - max(0, m.conv.height-len(m.conv.lines))
-	if id, ok := m.conv.at(line); ok {
+	if id, ok := m.conv.at(m.textPlace(e)); ok {
 		again := m.conv.selected == id
 		m.conv.choose(id)
 		cmd := m.setFocus(onMessages)
@@ -1611,7 +1781,7 @@ func (m *Model) click(e tea.Mouse) tea.Cmd {
 			return tea.Batch(cmd, m.messageMenu())
 		}
 		m.replay(m.selected())
-		if msg := m.selected(); msg != nil && msg.File != nil && (again || msg.File.Playable()) {
+		if msg := m.selected(); msg != nil && msg.File != nil && (again || msg.File.Playable() || isRound(msg.File)) {
 			return m.openFile(*msg)
 		} else if msg != nil && again && len(linksIn(*msg)) > 0 {
 			return m.linkMenu(linksIn(*msg))

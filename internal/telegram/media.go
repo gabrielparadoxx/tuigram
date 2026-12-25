@@ -17,6 +17,7 @@ import (
 	"github.com/gotd/td/tg"
 
 	"tuigram/internal/chat"
+	"tuigram/internal/secret"
 )
 
 const (
@@ -44,6 +45,10 @@ func refOf(media tg.MessageMediaClass, chatID int64, msgID int) (fileRef, bool) 
 		r.photo, _ = m.Photo.(*tg.Photo)
 	case *tg.MessageMediaDocument:
 		r.doc, _ = m.Document.(*tg.Document)
+	case *tg.MessageMediaWebPage: // for the picture of the preview
+		if p, ok := m.Webpage.(*tg.WebPage); ok {
+			r.photo, _ = p.Photo.(*tg.Photo)
+		}
 	}
 	return r, r.photo != nil || r.doc != nil
 }
@@ -81,6 +86,9 @@ func wholeImage(d *tg.Document) bool {
 }
 
 func file(media tg.MessageMediaClass, chatID int64, msgID int) *chat.File {
+	if _, ok := media.(*tg.MessageMediaWebPage); ok {
+		return nil // its picture is part of the preview
+	}
 	ref, ok := refOf(media, chatID, msgID)
 	if !ok {
 		return nil
@@ -130,12 +138,19 @@ func file(media tg.MessageMediaClass, chatID int64, msgID int) *chat.File {
 			f.Name += ext[0]
 		}
 	}
+	// Newer messages say it on the media rather than in the attributes.
+	if md, ok := media.(*tg.MessageMediaDocument); ok && md.Round {
+		f.Kind, f.Round = chat.Video, true
+	}
 	if f.Kind == chat.Video {
 		f.Container = map[string]string{"video/mp4": "mp4", "video/quicktime": "mp4",
 			"video/webm": "webm", "video/x-matroska": "webm"}[d.MimeType]
 	}
 	if f.Kind == chat.Sticker && d.MimeType == "video/webm" {
 		f.Motion = "webm"
+	}
+	if f.Round && (w <= 0 || h <= 0) {
+		w, h = 384, 384
 	}
 	if f.Kind != chat.Audio && f.Kind != chat.Voice {
 		s, ok := pick(d.Thumbs, previewSide)
@@ -144,6 +159,9 @@ func file(media tg.MessageMediaClass, chatID int64, msgID int) *chat.File {
 		}
 		if f.Motion != "" && w > 0 && h > 0 {
 			s, ok = size{"", w, h}, true // there's something to show even without a thumbnail
+		}
+		if f.Round {
+			s, ok = size{s.kind, w, h}, true // the picture comes from the video itself
 		}
 		f.W, f.H, f.HasPreview = s.w, s.h, ok && s.w > 0 && s.h > 0
 	}
@@ -239,11 +257,23 @@ func (c *Client) refetch(ctx context.Context, ref fileRef) (fileRef, error) {
 	if ref.msgID == 0 {
 		return c.refetchSticker(ctx, ref)
 	}
-	in, err := c.input(ref.chatID)
+	m, err := c.getMessage(ctx, ref.chatID, ref.msgID)
 	if err != nil {
 		return ref, err
 	}
-	ids := []tg.InputMessageClass{&tg.InputMessageID{ID: ref.msgID}}
+	if fresh, ok := refOf(m.Media, ref.chatID, ref.msgID); ok {
+		return fresh, nil
+	}
+	return ref, errors.New("the file was deleted")
+}
+
+// getMessage fetches one message from the server.
+func (c *Client) getMessage(ctx context.Context, chatID int64, msgID int) (*tg.Message, error) {
+	in, err := c.input(chatID)
+	if err != nil {
+		return nil, err
+	}
+	ids := []tg.InputMessageClass{&tg.InputMessageID{ID: msgID}}
 	var res tg.MessagesMessagesClass
 	if ch, ok := in.(*tg.InputPeerChannel); ok {
 		res, err = c.api.ChannelsGetMessages(ctx, &tg.ChannelsGetMessagesRequest{
@@ -253,21 +283,34 @@ func (c *Client) refetch(ctx context.Context, ref fileRef) (fileRef, error) {
 		res, err = c.api.MessagesGetMessages(ctx, ids)
 	}
 	if err != nil {
-		return ref, err
+		return nil, err
 	}
 	if page, ok := res.AsModified(); ok {
+		c.remember(tg.EntitiesFrom(page.GetUsers(), page.GetChats()))
 		for _, raw := range page.GetMessages() {
-			if m, ok := raw.(*tg.Message); ok && m.ID == ref.msgID {
-				if fresh, ok := refOf(m.Media, ref.chatID, ref.msgID); ok {
-					return fresh, nil
-				}
+			if m, ok := raw.(*tg.Message); ok && m.ID == msgID {
+				return m, nil
 			}
 		}
 	}
-	return ref, errors.New("the file was deleted")
+	return nil, errors.New("the message was deleted")
 }
 
+// Image returns the encoded picture of a message, at most maxImage bytes.
 func (c *Client) Image(ctx context.Context, m chat.Message, large bool) ([]byte, error) {
+	if m.File != nil {
+		if ref, ok := m.File.Ref.(secretRef); ok {
+			return c.secret.image(ctx, ref, large)
+		}
+		if ref, ok := m.File.Ref.(webRef); ok {
+			return c.webImage(ctx, ref)
+		}
+		if ref, ok := m.File.Ref.(fileRef); ok && ref.doc != nil && !wholeImage(ref.doc) {
+			if _, ok := pick(ref.doc.Thumbs, 0); !ok {
+				return nil, errors.New("there is no picture of this file") // rather than all of it
+			}
+		}
+	}
 	b, err := c.open(ctx, m, func(r fileRef) tg.InputFileLocationClass { return r.image(large) })
 	if err != nil {
 		return nil, err
@@ -275,7 +318,9 @@ func (c *Client) Image(ctx context.Context, m chat.Message, large bool) ([]byte,
 	return load(ctx, b)
 }
 
+// Avatar returns the current profile photo.
 func (c *Client) Avatar(ctx context.Context, id, _ int64, large bool) ([]byte, error) {
+	c.secret.look(id, func(x *secret.Chat) { id = x.User })
 	p, ok := c.peer(id)
 	if !ok || p.input == nil || p.photo == 0 {
 		return nil, errors.New("no profile picture")
@@ -304,7 +349,17 @@ func (l *limited) Write(p []byte) (int, error) {
 	return l.Buffer.Write(p)
 }
 
+// Download writes the whole file of a message.
 func (c *Client) Download(ctx context.Context, m chat.Message, to io.WriterAt) error {
+	if m.File != nil {
+		if ref, ok := m.File.Ref.(secretRef); ok {
+			d, err := c.secret.media(ref)
+			if err != nil {
+				return err
+			}
+			return c.secret.download(ctx, d, io.NewOffsetWriter(to, 0))
+		}
+	}
 	b, err := c.open(ctx, m, fileRef.whole)
 	if err != nil {
 		return err
@@ -313,6 +368,7 @@ func (c *Client) Download(ctx context.Context, m chat.Message, to io.WriterAt) e
 	return err
 }
 
+// Parts returns a function to read any part of a file.
 func (c *Client) Parts(m chat.Message) (func(context.Context, int64, int) ([]byte, error), error) {
 	if m.File == nil {
 		return nil, errors.New("this message has no file")

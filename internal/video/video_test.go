@@ -1,6 +1,8 @@
 package video
 
 import (
+	"bytes"
+	"image"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,8 +20,22 @@ func TestFrames(t *testing.T) {
 			continue
 		}
 		f, err := Frames(t.Context(), path, container, 80, 60)
-		if err != nil || len(f) < 18 || len(f) > 22 || f[0].Bounds().Dx() != 80 {
-			t.Errorf("%s: %d frames, %v", container, len(f), err)
+		if err != nil {
+			t.Errorf("%s: %v", container, err)
+			continue
+		}
+		if f.Len < 18 || f.Len > 22 {
+			t.Errorf("%s: %d frames", container, f.Len)
+		}
+		first, last := f.Frame(0), f.Frame(f.Len-1)
+		if first == nil || last == nil || first.Bounds().Dx() != 80 || f.Frame(f.Len) != nil {
+			t.Errorf("%s: %v %v", container, first, last)
+		} else if bytes.Equal(first.(*image.NRGBA).Pix, last.(*image.NRGBA).Pix) {
+			t.Errorf("%s: always the same picture", container)
+		}
+		f.Close()
+		if list, _ := os.ReadDir(filepath.Dir(path)); len(list) != 1 {
+			t.Errorf("%s: left %v", container, list)
 		}
 	}
 }

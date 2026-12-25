@@ -70,12 +70,12 @@ func TestSendingWithOptions(t *testing.T) {
 		t.Errorf("%v %v %+v", out, err, f)
 	}
 	for topic, want := range map[int]int{0: 0, 1: 0, 44: 44} {
-		got := replyTo(chat.Target{ReplyTo: 9, Topic: topic}).(*tg.InputReplyToMessage)
+		got := (&Client{}).replyTo(chat.Target{ReplyTo: 9, Topic: topic}).(*tg.InputReplyToMessage)
 		if got.ReplyToMsgID != 9 || got.TopMsgID != want {
 			t.Errorf("topic %d: %+v", topic, got)
 		}
 	}
-	if replyTo(chat.Target{Topic: 1}) != nil {
+	if (&Client{}).replyTo(chat.Target{Topic: 1}) != nil {
 		t.Error("general needs nothing")
 	}
 }

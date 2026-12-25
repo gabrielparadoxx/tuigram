@@ -36,28 +36,57 @@ type Client struct {
 	events chan chat.Event
 	done   chan struct{}
 	selfID int64
+	// appID and appHash are also needed to log in with a QR code, and scanned
+	// says that it was accepted.
+	appID   int
+	appHash string
+	scanned chan struct{}
 
 	mu    sync.Mutex
 	peers map[int64]peer
 	// mutedKinds are the settings for chats without their own.
 	mutedKinds map[chat.Kind]bool
+	// bots are those which answer inside of messages by username, 0 for names
+	// which aren't one.
+	bots map[string]int64
+	// calls are those coming in, with their access hashes.
+	calls map[int64]int64
+	// waiting are the messages with a preview which isn't ready yet, by its ID.
+	waiting map[int64][]msgAt
+	// inFolders is how to ask for chats we only know from a folder.
+	inFolders map[int64]tg.InputPeerClass
 
 	stickers stickerIndex
+
+	secret *secrets
+	place  *state
+	// running ends with Run.
+	running context.Context
 }
 
 var _ chat.Backend = (*Client)(nil)
 
-func New(appID int, appHash, sessionPath string) *Client {
+// New prepares a client. Nothing is sent before Run. The login is kept in the file
+// at sessionPath. All connections take the route, or the direct way if it's nil.
+func New(appID int, appHash, sessionPath string, via Route) *Client {
 	c := &Client{
 		events: make(chan chat.Event, 256),
 		done:   make(chan struct{}),
-		peers:  map[int64]peer{}, mutedKinds: map[chat.Kind]bool{},
+		peers:  map[int64]peer{}, mutedKinds: map[chat.Kind]bool{}, bots: map[string]int64{}, calls: map[int64]int64{},
+		waiting: map[int64][]msgAt{}, inFolders: map[int64]tg.InputPeerClass{},
+		appID: appID, appHash: appHash, scanned: make(chan struct{}, 1), running: context.Background(),
 	}
+	c.secret = newSecrets(c)
+	c.place = &state{hold: func() bool { return c.secret.dir == "" || c.secret.holds() }}
 	d := tg.NewUpdateDispatcher()
-	c.gaps = updates.New(updates.Config{Handler: d, AccessHasher: hasher{c}})
+	c.gaps = updates.New(updates.Config{Handler: d, AccessHasher: hasher{c}, Storage: c.place})
 	c.td = telegram.NewClient(appID, appHash, telegram.Options{
 		SessionStorage: &telegram.FileSessionStorage{Path: sessionPath},
-		UpdateHandler:  c.gaps,
+		Resolver:       via,
+		UpdateHandler: telegram.UpdateHandlerFunc(func(ctx context.Context, u tg.UpdatesClass) error {
+			c.noticeScan(u)
+			return c.gaps.Handle(ctx, u)
+		}),
 		Middlewares: []telegram.Middleware{
 			telegram.MiddlewareFunc(floodWait),
 			hook.UpdateHook(c.gaps.Handle),
@@ -77,6 +106,7 @@ func New(appID int, appHash, sessionPath string) *Client {
 	})
 	c.api = c.td.API()
 	c.handle(d)
+	c.handleSecrets(d)
 	return c
 }
 
@@ -96,10 +126,18 @@ func (c *Client) Run(ctx context.Context, login Prompter, f func(ctx context.Con
 
 		ctx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
+		c.running = ctx
+		c.secret.start(ctx)
+		// The chat list is loaded fresh on start, so there is no need to replay
+		// what happened while the app was closed, except in secret chats.
+		if err := c.place.begin(ctx, c.api, self.ID); err != nil {
+			return fmt.Errorf("receiving updates: %w", err)
+		}
+		if c.secret.dir != "" {
+			go c.secret.run(ctx)
+		}
 		go func() {
-			// The chat list is loaded fresh on start, so there is no need to
-			// replay what happened while the app was closed.
-			err := c.gaps.Run(ctx, c.api, self.ID, updates.AuthOptions{Forget: true})
+			err := c.gaps.Run(ctx, c.api, self.ID, updates.AuthOptions{})
 			if err != nil && ctx.Err() == nil {
 				cancel(fmt.Errorf("receiving updates: %w", err))
 			}
@@ -112,6 +150,7 @@ func (c *Client) Run(ctx context.Context, login Prompter, f func(ctx context.Con
 	})
 }
 
+// Events is where news from Telegram arrives. Someone has to keep reading it.
 func (c *Client) Events() <-chan chat.Event { return c.events }
 
 func (c *Client) emit(ctx context.Context, e chat.Event) error {
@@ -168,6 +207,12 @@ func (c *Client) handle(d tg.UpdateDispatcher) {
 	d.OnReadChannelOutbox(func(ctx context.Context, _ tg.Entities, u *tg.UpdateReadChannelOutbox) error {
 		return c.emit(ctx, chat.ReadOutbox{ChatID: chat.ChannelID(u.ChannelID), MaxID: u.MaxID})
 	})
+	d.OnReadMessagesContents(func(ctx context.Context, _ tg.Entities, u *tg.UpdateReadMessagesContents) error {
+		return c.emit(ctx, chat.MentionsRead{IDs: u.Messages})
+	})
+	d.OnChannelReadMessagesContents(func(ctx context.Context, _ tg.Entities, u *tg.UpdateChannelReadMessagesContents) error {
+		return c.emit(ctx, chat.MentionsRead{ChatID: chat.ChannelID(u.ChannelID), IDs: u.Messages})
+	})
 	typing := func(ctx context.Context, e tg.Entities, where int64, topic int, who tg.PeerClass, a tg.SendMessageActionClass) error {
 		c.remember(e)
 		t := chat.Typing{ChatID: where, Topic: topic, Action: doing(a)}
@@ -201,9 +246,37 @@ func (c *Client) handle(d tg.UpdateDispatcher) {
 	d.OnFolderPeers(func(ctx context.Context, _ tg.Entities, _ *tg.UpdateFolderPeers) error {
 		return c.emit(ctx, chat.ChatsChanged{})
 	})
+	changed := func(ctx context.Context) error { return c.emit(ctx, chat.ChatsChanged{}) }
+	d.OnDialogFilter(func(ctx context.Context, _ tg.Entities, _ *tg.UpdateDialogFilter) error { return changed(ctx) })
+	d.OnDialogFilters(func(ctx context.Context, _ tg.Entities, _ *tg.UpdateDialogFilters) error { return changed(ctx) })
+	d.OnDialogFilterOrder(func(ctx context.Context, _ tg.Entities, _ *tg.UpdateDialogFilterOrder) error { return changed(ctx) })
+	d.OnDraftMessage(func(ctx context.Context, e tg.Entities, u *tg.UpdateDraftMessage) error {
+		c.remember(e)
+		if u.TopMsgID != 0 || u.SavedPeerID != nil {
+			return nil // in a topic
+		}
+		return c.emit(ctx, chat.DraftChanged{ChatID: peerID(u.Peer), Text: draft(u.Draft)})
+	})
+	d.OnMessageReactions(func(ctx context.Context, e tg.Entities, u *tg.UpdateMessageReactions) error {
+		c.remember(e)
+		return c.emit(ctx, chat.ReactionsChanged{ChatID: peerID(u.Peer), ID: u.MsgID, Reactions: reactions(u.Reactions), Partial: u.Reactions.Min})
+	})
 	d.OnChannel(func(ctx context.Context, e tg.Entities, _ *tg.UpdateChannel) error { // joined, left or new rights
 		c.remember(e)
 		return c.emit(ctx, chat.ChatsChanged{})
+	})
+	d.OnPhoneCall(func(ctx context.Context, e tg.Entities, u *tg.UpdatePhoneCall) error {
+		return c.phoneCall(ctx, e, u.PhoneCall)
+	})
+	d.OnWebPage(func(_ context.Context, e tg.Entities, u *tg.UpdateWebPage) error {
+		c.remember(e)
+		c.webPageReady(u.Webpage)
+		return nil
+	})
+	d.OnChannelWebPage(func(_ context.Context, e tg.Entities, u *tg.UpdateChannelWebPage) error {
+		c.remember(e)
+		c.webPageReady(u.Webpage)
+		return nil
 	})
 	d.OnMessagePoll(func(ctx context.Context, e tg.Entities, u *tg.UpdateMessagePoll) error {
 		c.remember(e)
@@ -211,13 +284,19 @@ func (c *Client) handle(d tg.UpdateDispatcher) {
 	})
 }
 
-func (c *Client) Chats(ctx context.Context, archived bool, limit int) ([]chat.Chat, error) {
-	var out []chat.Chat
+// Chats returns the newest chats page by page, or the archived ones.
+func (c *Client) Chats(ctx context.Context, archived bool, limit int) (out []chat.Chat, err error) {
 	seen := map[int64]bool{}
 	req := &tg.MessagesGetDialogsRequest{OffsetPeer: &tg.InputPeerEmpty{}, Limit: dialogPage}
 	req.SetFolderID(0) // without it both kinds may come mixed
 	if archived {
 		req.SetFolderID(archive)
+	}
+	if !archived {
+		// These come on top, as they aren't on the server.
+		if private := c.secret.list(); len(private) > 0 {
+			defer func() { out = append(out, private...) }()
+		}
 	}
 	for len(out) < limit {
 		res, err := c.api.MessagesGetDialogs(ctx, req)
@@ -275,10 +354,17 @@ func (c *Client) input(chatID int64) (tg.InputPeerClass, error) {
 	if p, ok := c.peer(chatID); ok && p.input != nil {
 		return p.input, nil
 	}
+	if chat.IsSecret(chatID) { // whatever has no way of its own must not go out in the open
+		return nil, errNotSecret
+	}
 	return nil, errors.New("this chat isn't available")
 }
 
+// History returns messages, oldest first.
 func (c *Client) History(ctx context.Context, q chat.HistoryQuery) ([]chat.Message, error) {
+	if chat.IsSecret(q.Chat) {
+		return c.secret.history(q)
+	}
 	in, err := c.input(q.Chat)
 	if err != nil {
 		return nil, err
@@ -331,7 +417,11 @@ func randomID() (int64, error) {
 	return int64(binary.LittleEndian.Uint64(b[:])), err
 }
 
+// MarkRead tells Telegram that we saw everything up to maxID.
 func (c *Client) MarkRead(ctx context.Context, chatID int64, topic, maxID int) error {
+	if chat.IsSecret(chatID) {
+		return c.secret.markRead(ctx, chatID, maxID)
+	}
 	in, err := c.input(chatID)
 	if err != nil {
 		return err

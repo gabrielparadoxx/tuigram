@@ -176,3 +176,81 @@ func TestHintsAreClickable(t *testing.T) {
 		}
 	}
 }
+
+func TestWheelScrollsLongText(t *testing.T) {
+	m := setup(t)
+	open(m, meron)
+	m.setFocus(onComposer)
+	wheel := func(b tea.MouseButton) {
+		m.Update(tea.MouseWheelMsg{X: m.sidebarWidth() + 5, Y: m.bodyHeight() - 3, Button: b})
+		checkSize(t, m)
+	}
+	var lines []string
+	for i := range 30 {
+		lines = append(lines, fmt.Sprintf("line %02d", i))
+	}
+	for name, text := range map[string]string{
+		"lines":   strings.Join(lines, "\n"),
+		"wrapped": strings.Repeat("some words to wrap ", 120),
+	} {
+		m.composer.SetValue(text)
+		m.composer.MoveToEnd()
+		m.Update(nil)
+		m.View()
+		end, conv := m.composer.ScrollYOffset(), m.conv.offset
+		if end < 9 {
+			t.Fatal(name, "too short", end)
+		}
+		wheel(tea.MouseWheelUp)
+		if got := m.composer.ScrollYOffset(); got != end-3 {
+			t.Errorf("%s: up from %d to %d", name, end, got)
+		}
+		// The cursor is in the last row now, and doesn't move on the way down.
+		line, row := m.composer.Line(), m.composer.LineInfo().RowOffset
+		wheel(tea.MouseWheelDown)
+		if got := m.composer.ScrollYOffset(); got != end || m.composer.Line() != line || m.composer.LineInfo().RowOffset != row {
+			t.Errorf("%s: down to %d of %d, line %d of %d", name, got, end, m.composer.Line(), line)
+		}
+		for range 30 {
+			wheel(tea.MouseWheelUp)
+		}
+		if got := m.composer.ScrollYOffset(); got != 0 {
+			t.Errorf("%s: top is %d", name, got)
+		}
+		for range 30 {
+			wheel(tea.MouseWheelDown)
+		}
+		if got := m.composer.ScrollYOffset(); got != end {
+			t.Errorf("%s: end is %d, not %d", name, got, end)
+		}
+		if m.composer.Value() != text || m.conv.offset != conv {
+			t.Errorf("%s: changed the text or scrolled the messages", name)
+		}
+	}
+	// A short text leaves the wheel to the messages.
+	m.composer.SetValue("hi")
+	m.Update(nil)
+	if m.overText(m.bodyHeight() - 2) {
+		t.Error("a short text takes the wheel")
+	}
+}
+
+// The cursor comes back to its place in the row after scrolling away from it.
+func TestWheelKeepsTheColumn(t *testing.T) {
+	m := setup(t)
+	open(m, meron)
+	m.setFocus(onComposer)
+	m.composer.SetValue(strings.Repeat("some words to wrap ", 120))
+	m.composer.MoveToEnd()
+	for range 12 { // to the middle, with room on both sides
+		m.composer.CursorUp()
+	}
+	m.composer.SetCursorColumn(m.composer.LineInfo().StartColumn + 7)
+	m.Update(nil)
+	for _, b := range []tea.MouseButton{tea.MouseWheelUp, tea.MouseWheelDown, tea.MouseWheelDown, tea.MouseWheelUp} {
+		m.Update(tea.MouseWheelMsg{X: m.sidebarWidth() + 5, Y: m.bodyHeight() - 3, Button: b})
+		if got := m.composer.LineInfo().ColumnOffset; got != 7 {
+			t.Errorf("the cursor went to column %d", got)
+		}
+	}
+}

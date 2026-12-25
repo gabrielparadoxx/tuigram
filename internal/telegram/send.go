@@ -6,26 +6,40 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/gotd/td/tg"
 
 	"tuigram/internal/chat"
+	"tuigram/internal/lang"
 	"tuigram/internal/video"
 )
 
 // maxAlbum is how many files Telegram groups at most.
 const maxAlbum = 10
 
-func replyTo(to chat.Target) tg.InputReplyToClass {
+func (c *Client) replyTo(to chat.Target) tg.InputReplyToClass {
 	topic := to.Topic
 	if topic == 1 {
 		topic = 0 // "General" is where messages go without a topic
 	}
 	switch {
 	case to.ReplyTo != 0:
-		return &tg.InputReplyToMessage{ReplyToMsgID: to.ReplyTo, TopMsgID: topic}
+		r := &tg.InputReplyToMessage{ReplyToMsgID: to.ReplyTo, TopMsgID: topic}
+		if q := to.Quote; q != nil {
+			r.SetQuoteText(q.Text)
+			r.SetQuoteOffset(q.At)
+			// Telegram compares these too, and knows no others in quotes.
+			ents := slices.DeleteFunc(slices.Clone(q.Entities), func(e chat.Entity) bool {
+				return !slices.Contains([]chat.Style{chat.Bold, chat.Italic, chat.Underline, chat.Strike, chat.Spoiler, chat.Custom}, e.Style)
+			})
+			if raw := c.entities(q.Text, ents); len(raw) > 0 {
+				r.SetQuoteEntities(raw)
+			}
+		}
+		return r
 	case topic != 0:
 		return &tg.InputReplyToMessage{ReplyToMsgID: topic, TopMsgID: topic}
 	}
@@ -41,15 +55,22 @@ func when(t time.Time) int {
 
 // ours is our message as far as we know it before the server answers.
 func (c *Client) ours(to chat.Target, text string, ents []chat.Entity) chat.Message {
-	m := chat.Message{ChatID: to.Chat, Topic: to.Topic, SenderID: c.selfID, Sender: "You", ReplyTo: to.ReplyTo, Date: time.Now(), Out: true}
+	m := chat.Message{ChatID: to.Chat, Topic: to.Topic, SenderID: c.selfID, Sender: lang.T("You"), ReplyTo: to.ReplyTo, Date: time.Now(), Out: true}
 	m.Text, m.Entities = text, ents
+	if to.Quote != nil {
+		m.Quoted = chat.CleanLine(to.Quote.Text)
+	}
 	if clean := chat.CleanText(text); clean != text {
 		m.Text, m.Entities = clean, nil
 	}
 	return m
 }
 
+// Send sends a text and returns the message as Telegram stored it.
 func (c *Client) Send(ctx context.Context, to chat.Target, text string, ents []chat.Entity) (chat.Message, error) {
+	if chat.IsSecret(to.Chat) {
+		return c.secret.sendText(ctx, to, text, ents)
+	}
 	in, err := c.input(to.Chat)
 	if err != nil {
 		return chat.Message{}, err
@@ -59,7 +80,7 @@ func (c *Client) Send(ctx context.Context, to chat.Target, text string, ents []c
 		return chat.Message{}, err
 	}
 	res, err := c.api.MessagesSendMessage(ctx, &tg.MessagesSendMessageRequest{Peer: in, Message: text, Entities: c.entities(text, ents),
-		RandomID: id, ReplyTo: replyTo(to), Silent: to.Silent, ScheduleDate: when(to.At)})
+		RandomID: id, ReplyTo: c.replyTo(to), Silent: to.Silent, ScheduleDate: when(to.At)})
 	if err != nil {
 		return chat.Message{}, friendly(err)
 	}
@@ -77,7 +98,7 @@ func (c *Client) sendMedia(ctx context.Context, to chat.Target, media tg.InputMe
 		return nil, err
 	}
 	return c.api.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{Peer: in, Media: media, Message: caption, Entities: c.entities(caption, ents),
-		RandomID: id, ReplyTo: replyTo(to), Silent: to.Silent, ScheduleDate: when(to.At)})
+		RandomID: id, ReplyTo: c.replyTo(to), Silent: to.Silent, ScheduleDate: when(to.At)})
 }
 
 // albums splits files into groups which Telegram accepts together: pictures
@@ -105,7 +126,12 @@ func albums(files []chat.Upload) [][]chat.Upload {
 	return out
 }
 
+// SendFiles sends files, grouped into albums where Telegram allows it. After an
+// error it also returns those which did arrive.
 func (c *Client) SendFiles(ctx context.Context, to chat.Target, files []chat.Upload, caption string, ents []chat.Entity) ([]chat.Message, error) {
+	if chat.IsSecret(to.Chat) {
+		return c.secret.sendFiles(ctx, to, files, caption, ents)
+	}
 	var out []chat.Message
 	for _, group := range albums(files) {
 		var sent []chat.Message
@@ -159,7 +185,7 @@ func (c *Client) sendFile(ctx context.Context, to chat.Target, up chat.Upload, c
 		return chat.Message{}, friendly(err)
 	}
 	guess := c.ours(to, caption, ents)
-	guess.Media = "file " + chat.CleanLine(filepath.Base(up.Path))
+	guess.Media = lang.T("file") + " " + chat.CleanLine(filepath.Base(up.Path))
 	m, err := c.sent(res, guess)
 	// The answer shows what Telegram really stored. Never lose the text
 	// quietly: if it's missing, add it to the message.
@@ -168,7 +194,7 @@ func (c *Client) sendFile(ctx context.Context, to chat.Target, up chat.Upload, c
 			m.Text, m.Entities = guess.Text, guess.Entities
 			return m, nil
 		}
-		to.ReplyTo = m.ID
+		to.ReplyTo, to.Quote = m.ID, nil
 		return c.Send(ctx, to, caption, ents)
 	}
 	return m, err
@@ -179,7 +205,7 @@ func (c *Client) sendAlbum(ctx context.Context, to chat.Target, files []chat.Upl
 	if err != nil {
 		return nil, err
 	}
-	req := &tg.MessagesSendMultiMediaRequest{Peer: in, ReplyTo: replyTo(to), Silent: to.Silent, ScheduleDate: when(to.At)}
+	req := &tg.MessagesSendMultiMediaRequest{Peer: in, ReplyTo: c.replyTo(to), Silent: to.Silent, ScheduleDate: when(to.At)}
 	for _, up := range files {
 		media, err := c.prepare(ctx, up)
 		if err != nil {
@@ -276,6 +302,7 @@ func (c *Client) sent(res tg.UpdatesClass, m chat.Message) (chat.Message, error)
 	return m, nil
 }
 
+// Forward sends messages on, with or without saying who wrote them.
 func (c *Client) Forward(ctx context.Context, from int64, ids []int, to chat.Target, hideAuthor bool) ([]chat.Message, error) {
 	source, err := c.input(from)
 	if err != nil {
@@ -305,6 +332,7 @@ func (c *Client) Forward(ctx context.Context, from int64, ids []int, to chat.Tar
 
 // Polls.
 
+// SendPoll creates a poll.
 func (c *Client) SendPoll(ctx context.Context, to chat.Target, p chat.Poll) (chat.Message, error) {
 	media := &tg.InputMediaPoll{Poll: tg.Poll{Question: tg.TextWithEntities{Text: p.Question}, MultipleChoice: p.Multiple, Quiz: p.Quiz, PublicVoters: p.Public}}
 	for i, o := range p.Options {
@@ -318,10 +346,11 @@ func (c *Client) SendPoll(ctx context.Context, to chat.Target, p chat.Poll) (cha
 		return chat.Message{}, friendly(err)
 	}
 	guess := c.ours(to, "", nil)
-	guess.Media, guess.Poll = "poll "+chat.CleanLine(p.Question), &p
+	guess.Media, guess.Poll = lang.T("poll")+" "+chat.CleanLine(p.Question), &p
 	return c.sent(res, guess)
 }
 
+// Vote answers a poll. No options take the vote back.
 func (c *Client) Vote(ctx context.Context, chatID int64, id int, options [][]byte) error {
 	in, err := c.input(chatID)
 	if err != nil {
@@ -371,6 +400,7 @@ func poll(p tg.Poll, r tg.PollResults) chat.Poll {
 
 // Scheduled messages.
 
+// Scheduled returns our messages which are sent later.
 func (c *Client) Scheduled(ctx context.Context, chatID int64) ([]chat.Message, error) {
 	in, err := c.input(chatID)
 	if err != nil {
@@ -383,6 +413,7 @@ func (c *Client) Scheduled(ctx context.Context, chatID int64) ([]chat.Message, e
 	return c.page(res), nil
 }
 
+// SendScheduled sends messages now which were planned for later.
 func (c *Client) SendScheduled(ctx context.Context, chatID int64, ids []int) error {
 	in, err := c.input(chatID)
 	if err != nil {
@@ -398,6 +429,7 @@ func (c *Client) SendScheduled(ctx context.Context, chatID int64, ids []int) err
 	return nil
 }
 
+// DeleteScheduled drops messages which were planned for later.
 func (c *Client) DeleteScheduled(ctx context.Context, chatID int64, ids []int) error {
 	in, err := c.input(chatID)
 	if err != nil {
@@ -470,6 +502,7 @@ func buttons(raw tg.ReplyMarkupClass) (rows [][]chat.Button, keyboard, end bool)
 	return nil, false, false
 }
 
+// Press presses a button of a bot.
 func (c *Client) Press(ctx context.Context, chatID int64, id int, b chat.Button) (chat.Answer, error) {
 	in, err := c.input(chatID)
 	if err != nil {
@@ -484,6 +517,7 @@ func (c *Client) Press(ctx context.Context, chatID int64, id int, b chat.Button)
 	return chat.Answer{Text: chat.Clean(res.Message), Alert: res.Alert, URL: chat.WebAddress(res.URL)}, nil
 }
 
+// StartBot sends the hidden start message of a link to a bot.
 func (c *Client) StartBot(ctx context.Context, id int64, start string) error {
 	user, err := c.inputUser(id)
 	if err != nil {
@@ -509,7 +543,11 @@ func (c *Client) StartBot(ctx context.Context, id int64, start string) error {
 
 // Typing.
 
+// SetTyping tells the others that we are writing.
 func (c *Client) SetTyping(ctx context.Context, to chat.Target) error {
+	if chat.IsSecret(to.Chat) {
+		return c.secret.typing(ctx, to.Chat)
+	}
 	in, err := c.input(to.Chat)
 	if err != nil {
 		return err
@@ -526,21 +564,21 @@ func (c *Client) SetTyping(ctx context.Context, to chat.Target) error {
 func doing(a tg.SendMessageActionClass) string {
 	switch a.(type) {
 	case *tg.SendMessageTypingAction:
-		return "typing"
+		return lang.T("typing")
 	case *tg.SendMessageRecordAudioAction:
-		return "recording a voice message"
+		return lang.T("recording a voice message")
 	case *tg.SendMessageRecordVideoAction, *tg.SendMessageRecordRoundAction:
-		return "recording a video"
+		return lang.T("recording a video")
 	case *tg.SendMessageUploadPhotoAction:
-		return "sending a photo"
+		return lang.T("sending a photo")
 	case *tg.SendMessageUploadVideoAction, *tg.SendMessageUploadRoundAction:
-		return "sending a video"
+		return lang.T("sending a video")
 	case *tg.SendMessageUploadAudioAction:
-		return "sending a sound"
+		return lang.T("sending a sound")
 	case *tg.SendMessageUploadDocumentAction:
-		return "sending a file"
+		return lang.T("sending a file")
 	case *tg.SendMessageChooseStickerAction:
-		return "choosing a sticker"
+		return lang.T("choosing a sticker")
 	}
 	return ""
 }

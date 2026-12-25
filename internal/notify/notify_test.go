@@ -260,3 +260,22 @@ func TestTerminal(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+func TestSecretNotesSayNothing(t *testing.T) {
+	now := time.Now()
+	c := &chat.Chat{ID: chat.SecretID(1), Name: "Meron", CanSend: true, Secret: &chat.Secret{State: chat.SecretReady}}
+	for _, how := range []string{"", Off} {
+		n, ok := For(c, chat.Message{ID: 3, Sender: "Meron", Text: "the plan", Date: now}, how, now.Add(-time.Minute))
+		if ok != (how != Off) || strings.Contains(n.Title+n.Body, "Meron") || strings.Contains(n.Title+n.Body, "plan") || n.CanReply {
+			t.Errorf("%q: %+v", how, n)
+		}
+	}
+	note := chat.Message{ID: 1, Service: true, Text: "Meron wants to start a secret chat", Date: now}
+	if _, ok := For(c, note, "", now.Add(-time.Minute)); ok {
+		t.Error("a note in a running chat isn't news")
+	}
+	c.Secret.State = chat.SecretAsked
+	if n, ok := For(c, note, "", now.Add(-time.Minute)); !ok || strings.Contains(n.Body, "Meron") {
+		t.Errorf("%v %+v", ok, n)
+	}
+}

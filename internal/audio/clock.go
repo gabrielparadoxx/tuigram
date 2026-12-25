@@ -6,7 +6,7 @@ import (
 )
 
 // Clock stands in for a player when there is nothing to hear, such as in a
-// video without sound.
+// video without sound. Its methods do the same as those of Playback.
 type Clock struct {
 	mu      sync.Mutex
 	length  float64
@@ -17,6 +17,7 @@ type Clock struct {
 	stopped bool
 }
 
+// NewClock starts a clock at a position in seconds.
 func NewClock(length, start float64, set Settings) *Clock {
 	return &Clock{length: length, pos: start, since: time.Now(), speed: set.Speed}
 }
@@ -52,6 +53,7 @@ func (c *Clock) Done() (done bool) {
 	return done
 }
 
+// State returns where the clock is now.
 func (c *Clock) State() (s State, err error) {
 	c.change(func() { s = State{Pos: c.pos, Duration: c.length, Paused: c.paused} })
 	return s, nil

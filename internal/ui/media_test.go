@@ -83,6 +83,7 @@ func TestPictureRowsMatchTheLayout(t *testing.T) {
 func TestThemeFollowsTheTerminal(t *testing.T) {
 	defer palette{}.apply()
 	m := setup(t)
+	m.opts.Settings.Accent = AccentTerminal
 	purple := color.RGBA{0xcb, 0xa6, 0xf7, 255}
 	m.Update(tea.CursorColorMsg{Color: purple})
 	if cAccent != color.Color(purple) {

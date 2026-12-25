@@ -10,10 +10,18 @@ import (
 type Target struct {
 	Chat    int64
 	ReplyTo int
-	Topic   int // in a forum, 0 for "General"
+	Quote   *Excerpt // the part of that message it's about, or nil
+	Topic   int      // in a forum, 0 for "General"
 	Silent  bool
 	// At is when to send it, zero for now.
 	At time.Time
+}
+
+// Excerpt is a part of a message, as it's written there.
+type Excerpt struct {
+	Text     string
+	Entities []Entity
+	At       int // where it starts, in UTF-16 units
 }
 
 // WhenOnline as the time sends a message once the other person is online.

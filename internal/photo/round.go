@@ -10,13 +10,16 @@ import (
 	"golang.org/x/image/draw"
 )
 
+// maxRound is the limit for photos of others, which can be anything.
+const maxRound = 16_000_000
+
 // Round returns a profile photo as a circle.
 func Round(raw []byte, size int) (image.Image, error) {
 	conf, _, err := image.DecodeConfig(bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
-	if conf.Width <= 0 || conf.Height <= 0 || conf.Width > maxPixels/conf.Height {
+	if conf.Width <= 0 || conf.Height <= 0 || conf.Width > maxRound/conf.Height {
 		return nil, errors.New("the picture is too big")
 	}
 	src, _, err := image.Decode(bytes.NewReader(raw))

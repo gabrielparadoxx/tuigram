@@ -28,6 +28,12 @@ const (
 	onQuote
 	onSpoiler
 	onCode // i is which of the entities
+	onForward
+	onComments
+	onPost // the post on top of its comments
+	onWeb  // the preview of a link
+	onReaction
+	onTicks // whether our message was seen
 )
 
 // paint styles a text of several lines without filling them up.
@@ -49,12 +55,13 @@ type piece struct {
 	text string
 	ents []chat.Entity
 	code int
+	from int // where it starts in the whole text
 }
 
 // pieces takes the blocks of code out of a text. Hidden ones stay inside.
 func pieces(text string, ents []chat.Entity, showHidden bool) []piece {
 	part := func(from, to int) piece {
-		p := piece{text: text[from:to], code: -1}
+		p := piece{text: text[from:to], code: -1, from: from}
 		for _, e := range ents {
 			e.From, e.To = max(e.From, from)-from, min(e.To, to)-from
 			if e.From < e.To {
@@ -78,7 +85,7 @@ func pieces(text string, ents []chat.Entity, showHidden bool) []piece {
 		if before := strings.TrimSuffix(text[at:e.From], "\n"); strings.TrimSpace(before) != "" {
 			out = append(out, part(at, at+len(before)))
 		}
-		out = append(out, piece{text: text[e.From:e.To], code: i})
+		out = append(out, piece{text: text[e.From:e.To], code: i, from: e.From})
 		at = e.To
 		if strings.HasPrefix(text[at:], "\n") {
 			at++
@@ -93,7 +100,7 @@ func pieces(text string, ents []chat.Entity, showHidden bool) []piece {
 // codeLines draws a block of code under a line with its language.
 func codeLines(code, lang string, width int) []string {
 	lines := wrapped(strings.ReplaceAll(strings.Trim(code, "\n"), "\t", tab), width)
-	const hint = "copy"
+	hint := tr("copy")
 	w := min(width, ansi.StringWidth(lang)+2+len(hint))
 	for _, l := range lines {
 		w = max(w, ansi.StringWidth(l))
@@ -196,18 +203,21 @@ func pollLines(p *chat.Poll, width int) (lines []string, options []int) {
 	for _, l := range wrap(p.Question, width) {
 		lines = append(lines, sText.Bold(true).Render(strings.TrimRight(l, " ")))
 	}
-	kind := "anonymous poll"
+	kind := tr("anonymous poll")
 	if p.Public {
-		kind = "public poll"
+		kind = tr("public poll")
 	}
 	if p.Quiz {
-		kind = strings.Replace(kind, "poll", "quiz", 1)
+		kind = tr("anonymous quiz")
+		if p.Public {
+			kind = tr("public quiz")
+		}
 	}
 	if p.Multiple {
-		kind += ", several answers"
+		kind += tr(", several answers")
 	}
 	if p.Closed {
-		kind = "final results"
+		kind = tr("final results")
 	}
 	lines = append(lines, sDim.Render(cut(kind+" · "+plural(p.Total, "vote"), width)))
 	voted := p.Voted()

@@ -36,7 +36,7 @@ type (
 // update.
 func (m *Model) suggest() tea.Cmd {
 	text := strings.TrimSpace(m.composer.Value())
-	if m.conv.chat == nil || !m.conv.chat.CanSend || m.editing != 0 || !emoji.Is(text) {
+	if m.conv.chat == nil || m.secretHere() || !m.conv.chat.CanSend || m.editing != 0 || !emoji.Is(text) {
 		m.hint = nil
 		return nil
 	}
@@ -100,6 +100,9 @@ func merge(list, more []chat.File) []chat.File {
 
 // suggestHeight is 0 unless there is something to show and room for it.
 func (m *Model) suggestHeight() int {
+	if h := m.assistHeight(); h > 0 {
+		return h
+	}
 	s := m.hint
 	if s == nil || s.closed || len(s.files) == 0 || m.record != nil || m.focus == onPath {
 		return 0
@@ -131,15 +134,21 @@ func (m *Model) suggestGrid() grid {
 }
 
 func (m *Model) suggestBox(width int) []string {
-	status := "↑: pick one"
-	if m.hint.cursor >= 0 {
-		status = "enter: send · esc: back"
+	if m.assistHeight() > 0 {
+		return m.assistBox(width)
 	}
-	return box(m.suggestGrid().lines(m), "stickers for "+m.hint.emoji, status, width, suggestRows, cLine)
+	status := tr("↑: pick one")
+	if m.hint.cursor >= 0 {
+		status = tr("enter: send · esc: back")
+	}
+	return box(m.suggestGrid().lines(m), trf("stickers for %s", m.hint.emoji), status, width, suggestRows, cLine)
 }
 
 // keySuggest handles keys for the suggestions, and reports whether it did.
 func (m *Model) keySuggest(k tea.KeyPressMsg) (tea.Cmd, bool) {
+	if m.assistHeight() > 0 {
+		return m.keyAssist(k)
+	}
 	if m.suggestHeight() == 0 {
 		return nil, false
 	}

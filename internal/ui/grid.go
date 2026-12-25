@@ -55,9 +55,10 @@ func (g grid) placements(m *Model) []placement {
 		if !f.HasPreview || pw == 0 {
 			continue
 		}
+		w, h := pw*m.cell.w, ph*m.cell.h
 		out = append(out, placement{
 			key:  fmt.Sprintf("small:%s:%dx%d", f.Key, pw, ph),
-			load: func(ctx context.Context) ([]byte, error) { return m.backend.Image(ctx, chat.Message{File: &f}, false) },
+			load: func(ctx context.Context) ([]byte, error) { return m.stillOf(ctx, chat.Message{File: &f}, w, h) },
 			x:    g.x + (i%g.cols)*g.w + (g.w-pw)/2, y: g.y + (i/g.cols-g.top)*g.h, w: pw, h: ph, clip: g.clip,
 		})
 	}
@@ -73,43 +74,43 @@ func scrolled(top, cursor, cols, rows int) int {
 // sendSticker sends a sticker or GIF Telegram already has.
 func (m *Model) sendSticker(f chat.File) tea.Cmd {
 	if m.conv.chat == nil || !m.conv.chat.CanSend {
-		return m.say("You can't write here", true)
+		return m.say(tr("You can't write here"), true)
 	}
-	o := outgoing{chatID: m.conv.chat.ID, topic: m.conv.topic, replyTo: m.replyTo, resend: &f}
+	o := outgoing{chatID: m.conv.chat.ID, topic: m.conv.topic, replyTo: m.replyTo, quote: m.quoted(), resend: &f}
 	m.replyTo = 0
 	return m.enqueue(o)
 }
 
 // stickerMenu is what can be done with a sticker or GIF besides sending it.
 func (m *Model) stickerMenu(f chat.File, send func() tea.Cmd) tea.Cmd {
-	items := []menuItem{{label: "send", run: send}}
+	items := []menuItem{{label: tr("send"), run: send}}
 	if f.Kind != chat.Sticker {
-		return m.showMenu("GIF", "", append(items, m.gifItems(f)...)...)
+		return m.showMenu(tr("GIF"), "", append(items, m.gifItems(f)...)...)
 	}
-	return m.showMenu("sticker "+f.Emoji, "", append(items, m.stickerItems(f)...)...)
+	return m.showMenu(trf("sticker %s", f.Emoji), "", append(items, m.stickerItems(f)...)...)
 }
 
 func (m *Model) stickerItems(f chat.File) []menuItem {
 	keep := func(on bool, ok string) func() tea.Cmd {
 		return func() tea.Cmd {
-			return m.do("That didn't work", ok, func(ctx context.Context) error { return m.backend.KeepSticker(ctx, f, on) }, nil)
+			return m.do(tr("That didn't work"), ok, func(ctx context.Context) error { return m.backend.KeepSticker(ctx, f, on) }, nil)
 		}
 	}
 	return []menuItem{
-		{label: "show its pack", run: func() tea.Cmd { return m.openPackOf(f) }},
-		{label: "add to favorites", run: keep(true, "Added to your favorites")},
-		{label: "remove from favorites", run: keep(false, "Removed from your favorites")},
+		{label: tr("show its pack"), run: func() tea.Cmd { return m.openPackOf(f) }},
+		{label: tr("add to favorites"), run: keep(true, tr("Added to your favorites"))},
+		{label: tr("remove from favorites"), run: keep(false, tr("Removed from your favorites"))},
 	}
 }
 
 func (m *Model) gifItems(f chat.File) []menuItem {
 	keep := func(on bool, ok string) func() tea.Cmd {
 		return func() tea.Cmd {
-			return m.do("That didn't work", ok, func(ctx context.Context) error { return m.backend.KeepGIF(ctx, f, on) }, nil)
+			return m.do(tr("That didn't work"), ok, func(ctx context.Context) error { return m.backend.KeepGIF(ctx, f, on) }, nil)
 		}
 	}
 	return []menuItem{
-		{label: "add to saved GIFs", run: keep(true, "Saved the GIF")},
-		{label: "remove from saved GIFs", run: keep(false, "Removed the GIF")},
+		{label: tr("add to saved GIFs"), run: keep(true, tr("Saved the GIF"))},
+		{label: tr("remove from saved GIFs"), run: keep(false, tr("Removed the GIF"))},
 	}
 }

@@ -35,8 +35,8 @@ func (m *Model) bodyHeight() int { return m.height - 1 - m.playerRows() }
 func (m *Model) player() string {
 	p, y := m.play, m.bodyHeight()
 	pos := p.now()
-	// Clicks beside the buttons shouldn't reach what is around the player.
-	m.zone(0, y, m.width, func() tea.Cmd { return nil })
+	// A click beside the buttons gives the keys to the player.
+	m.zone(0, y, m.width, m.focusPlayer)
 
 	var out strings.Builder
 	at := 0
@@ -55,13 +55,23 @@ func (m *Model) player() string {
 	} else if p.state.Paused {
 		icon = icons.play
 	}
-	button(" "+icons.back+"  ", func() tea.Cmd { return m.seekSound(-seekStep) })
+	if m.playerOn {
+		text(sAccent.Render("▌"))
+	} else {
+		text(" ")
+	}
+	_, after := neighbor(p, 1)
+	button(icons.previous+"  ", func() tea.Cmd { return m.skipTrack(-1) }) // or starts it over
 	button(icon+"  ", m.toggleSound)
-	button(icons.forward+"  ", func() tea.Cmd { return m.seekSound(seekStep) })
+	if after {
+		button(icons.next+"  ", func() tea.Cmd { return m.skipTrack(1) })
+	} else {
+		text(sLine.Render(icons.next) + "  ") // nothing after it
+	}
 
 	total := max(p.state.Duration, pos)
 	times := [2]string{clock(int(pos)), clock(int(total))}
-	speed := fmt.Sprintf(" %gx ", m.sound.Speed)
+	speed := trf(" %gx ", m.sound.Speed)
 	volume := fmt.Sprintf("%3d%%", m.sound.Volume)
 	// left is the room for the progress after everything else.
 	left := m.width - at - len(times[0]) - len(times[1]) - 3 - 4
@@ -74,9 +84,13 @@ func (m *Model) player() string {
 		left -= 14
 	}
 	if name := cut(p.name, min(30, left/2)); left >= 24 && name != "" {
-		m.zone(at, y, ansi.StringWidth(name), m.showPlaying)
+		m.zone(at, y, ansi.StringWidth(name), m.togglePlayer)
 		left -= ansi.StringWidth(name) + 2
-		text(sText.Render(name) + "  ")
+		style := sText
+		if m.playerOn {
+			style = sAccent.Bold(true)
+		}
+		text(style.Render(name) + "  ")
 	}
 	text(sDim.Render(times[0]) + " ")
 	if bars := max(0, left); bars > 0 {
@@ -101,7 +115,7 @@ func (m *Model) player() string {
 		button(" + ", func() tea.Cmd { return m.changeVolume(volumeStep) })
 		text("  ")
 	}
-	button(" "+icons.cancel+"  ", func() tea.Cmd { m.stopSound(); return nil })
+	button(" "+icons.cancel+"  ", func() tea.Cmd { m.stopSound(); return m.leavePlayer() })
 	return pad(out.String(), m.width)
 }
 
@@ -113,6 +127,10 @@ func (m *Model) keyPlayer(k tea.KeyPressMsg) (tea.Cmd, bool) {
 	switch k.String() {
 	case "alt+p":
 		return m.toggleSound(), true
+	case "alt+[":
+		return m.skipTrack(-1), true
+	case "alt+]":
+		return m.skipTrack(1), true
 	case "alt+,":
 		return m.seekSound(-seekStep), true
 	case "alt+.":
@@ -216,7 +234,7 @@ func (m *Model) jumped() {
 // showPlaying goes to the message which is playing.
 func (m *Model) showPlaying() tea.Cmd {
 	p := m.play
-	if p == nil || p.movie != nil { // a video is in view already
+	if p == nil || p.movie != nil && !p.movie.inline { // a video is in view already
 		return nil
 	}
 	cmd := m.openChat(p.chatID)

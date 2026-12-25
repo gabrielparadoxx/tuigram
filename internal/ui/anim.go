@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"image"
 	"os"
 	"time"
 
@@ -14,7 +13,7 @@ import (
 	"tuigram/internal/video"
 )
 
-// Clips take memory and time, so few are kept, at a modest size, and they stop
+// Clips take space and time, so few are kept, at a modest size, and they stop
 // after a while. A window in the background plays nothing.
 const (
 	maxClips    = 3
@@ -26,7 +25,7 @@ const (
 )
 
 type clip struct {
-	frames  []image.Image // nil while loading or after an error
+	frames  *video.Clip // nil while loading or after an error
 	loading bool
 	started time.Time
 	used    int
@@ -36,19 +35,29 @@ type clip struct {
 type (
 	clipMsg struct {
 		key    string
-		frames []image.Image
+		frames *video.Clip
 	}
 	clipTickMsg struct{}
 )
 
 // frame returns the frame to show now, and whether the clip is still moving.
 func (c *clip) frame(now time.Time, forever bool) (int, bool) {
-	at := now.Sub(c.started)
-	length := time.Duration(len(c.frames)) * time.Second / video.FPS
-	if len(c.frames) < 2 || (!forever && at > max(clipLoops*length, minClipTime)) {
+	if c.frames == nil {
 		return 0, false
 	}
-	return int(at/(time.Second/video.FPS)) % len(c.frames), true
+	at := now.Sub(c.started)
+	length := time.Duration(c.frames.Len) * time.Second / video.FPS
+	if c.frames.Len < 2 || (!forever && at > max(clipLoops*length, minClipTime)) {
+		return 0, false
+	}
+	return int(at/(time.Second/video.FPS)) % c.frames.Len, true
+}
+
+func (m *Model) dropClip(key string) {
+	if c := m.clips[key]; c != nil && c.frames != nil {
+		c.frames.Close()
+	}
+	delete(m.clips, key)
 }
 
 // animate loads visible clips and keeps the screen moving while one plays.
@@ -77,9 +86,9 @@ func (m *Model) animate() tea.Cmd {
 			cmds = append(cmds, m.loadClip(p))
 		}
 	}
-	for key, c := range m.clips { // these take the most memory
+	for key, c := range m.clips { // these take the most space
 		if c.big && m.viewer == nil && !c.loading {
-			delete(m.clips, key)
+			m.dropClip(key)
 		}
 	}
 	for len(m.clips) > maxClips {
@@ -92,7 +101,7 @@ func (m *Model) animate() tea.Cmd {
 		if oldest == "" {
 			break
 		}
-		delete(m.clips, oldest)
+		m.dropClip(oldest)
 	}
 	if moving && !m.ticking {
 		m.ticking = true
@@ -115,7 +124,7 @@ func (m *Model) loadClip(p placement) tea.Cmd {
 	if side := max(w, h); side > limit {
 		w, h = max(1, w*limit/side), max(1, h*limit/side)
 	}
-	path, err := m.temp("clip")
+	path, err := m.tempFor(msg.File, "clip")
 	if err != nil {
 		return func() tea.Msg { return clipMsg{key, nil} }
 	}
@@ -128,9 +137,9 @@ func (m *Model) loadClip(p placement) tea.Cmd {
 	}
 }
 
-func (m *Model) fetchClip(msg chat.Message, path string, w, h int) ([]image.Image, error) {
+func (m *Model) fetchClip(msg chat.Message, path string, w, h int) (*video.Clip, error) {
 	if msg.File.Size > maxClipSize {
-		return nil, errors.New("too big")
+		return nil, errors.New(tr("too big"))
 	}
 	ctx, cancel := context.WithTimeout(m.ctx, 2*time.Minute)
 	defer cancel()
@@ -148,6 +157,8 @@ func (m *Model) fetchClip(msg chat.Message, path string, w, h int) ([]image.Imag
 func (m *Model) gotClip(msg clipMsg) {
 	if c := m.clips[msg.key]; c != nil {
 		c.loading, c.frames, c.started = false, msg.frames, time.Now()
+	} else if msg.frames != nil {
+		msg.frames.Close()
 	}
 }
 

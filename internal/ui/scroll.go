@@ -124,6 +124,46 @@ func within(cursor, top, cols, rows, count int) int {
 // rowsOf is how many rows a grid needs.
 func rowsOf(count, cols int) int { return (count + cols - 1) / cols }
 
+// overText tells if a row belongs to a text being written which is too long
+// to be shown whole.
+func (m *Model) overText(y int) bool {
+	if m.conv.chat == nil || m.record != nil || m.focus == onPath {
+		return false
+	}
+	rows, bottom := m.composer.Height(), m.bodyHeight()-1
+	return rows >= m.composer.MaxHeight && y >= bottom-rows && y < bottom
+}
+
+// scrollText scrolls the text being written. The text field always shows its
+// cursor, so the cursor stays where it is until it would leave the field.
+func (m *Model) scrollText(by int) {
+	ta := &m.composer
+	there, back := ta.CursorUp, ta.CursorDown
+	if by > 0 {
+		there, back = back, there
+	}
+	// Moving from the start of a row is much faster in long paragraphs: from
+	// anywhere else, the text field searches the whole paragraph for the column.
+	info := ta.LineInfo()
+	column := info.ColumnOffset
+	ta.SetCursorColumn(info.StartColumn)
+	// Push the edge of the field with the cursor, then bring the cursor back.
+	from, moved := ta.ScrollYOffset(), 0
+	for (ta.ScrollYOffset()-from)*by < by*by {
+		line, row := ta.Line(), ta.LineInfo().RowOffset
+		there()
+		if ta.Line() == line && ta.LineInfo().RowOffset == row {
+			break // the first or last line
+		}
+		moved++
+	}
+	for range min(moved, ta.Height()-1) {
+		back()
+	}
+	info = ta.LineInfo()
+	ta.SetCursorColumn(info.StartColumn + min(column, max(0, info.Width-1)))
+}
+
 // Clickable keys.
 
 // keyNamed makes the key press which a hint stands for.
@@ -131,6 +171,8 @@ func keyNamed(name string) (tea.KeyPressMsg, bool) {
 	var k tea.KeyPressMsg
 	if rest, ok := strings.CutPrefix(name, "ctrl+"); ok {
 		k.Mod, name = tea.ModCtrl, rest
+	} else if rest, ok := strings.CutPrefix(name, "alt+"); ok {
+		k.Mod, name = tea.ModAlt, rest
 	}
 	special := map[string]rune{"enter": tea.KeyEnter, "esc": tea.KeyEscape, "tab": tea.KeyTab, "space": tea.KeySpace,
 		"←": tea.KeyLeft, "→": tea.KeyRight, "↑": tea.KeyUp, "↓": tea.KeyDown}
@@ -162,15 +204,16 @@ func (m *Model) pressing(name string) func() tea.Cmd {
 
 // hintZones makes a key and its description clickable. Some hints are for
 // several keys: each works for itself, and the description is the last one.
-func (m *Model) hintZones(x, y int, key, text string, limit int) {
+// label is how the key is shown, which may be another one.
+func (m *Model) hintZones(x, y int, key, label, text string, limit int) {
 	put := func(x, w int, act func() tea.Cmd) {
 		if act != nil && x+w <= limit {
 			m.zone(x, y, w, act)
 		}
 	}
-	whole := ansi.StringWidth(key) + 1 + ansi.StringWidth(text)
-	if key == "1-6" {
-		put(x, whole, func() tea.Cmd { return m.pressing(string(rune('1' + (m.folder+1)%len(folders))))() })
+	whole := ansi.StringWidth(label) + 1 + ansi.StringWidth(text)
+	if key == "1-9" {
+		put(x, whole, func() tea.Cmd { return m.chooseFolder((m.folder + 1) % len(m.folders)) })
 		return
 	}
 	if act := m.pressing(key); act != nil {

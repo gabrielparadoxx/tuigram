@@ -11,6 +11,8 @@ import (
 	"github.com/gotd/td/tgerr"
 
 	"tuigram/internal/chat"
+	"tuigram/internal/lang"
+	"tuigram/internal/secret"
 )
 
 const memberPage = 100
@@ -47,6 +49,7 @@ func toRights(base tg.ChatAdminRights, want chat.Right) tg.ChatAdminRights {
 // friendly explains common refusals. Others keep Telegram's wording.
 func friendly(err error) error {
 	for code, text := range map[string]string{
+		"QUOTE_TEXT_INVALID":                "Telegram can't find the quoted part, reply to the whole message instead",
 		"CHAT_ADMIN_REQUIRED":               "only admins can do that here",
 		"USER_ADMIN_INVALID":                "you can't change this admin, someone else made them one",
 		"RIGHT_FORBIDDEN":                   "you can't give rights you don't have yourself",
@@ -69,6 +72,8 @@ func friendly(err error) error {
 		"MEDIA_CAPTION_TOO_LONG":            "the text is too long to go with a file",
 		"PHOTO_INVALID_DIMENSIONS":          "Telegram doesn't accept photos of this shape",
 		"FRESH_CHANGE_ADMINS_FORBIDDEN":     "this login is too new to change admins, try again in a day",
+		"REACTION_INVALID":                  "this reaction isn't allowed here",
+		"REACTIONS_TOO_MANY":                "this message has too many different reactions",
 		"USER_RESTRICTED":                   "Telegram has restricted your account",
 		"USER_PRIVACY_RESTRICTED":           "their privacy settings don't allow it",
 		"CHANNELS_ADMIN_PUBLIC_TOO_MUCH":    "they are admin in too many groups",
@@ -89,9 +94,19 @@ func friendly(err error) error {
 		"BROADCAST_PUBLIC_VOTERS_FORBIDDEN": "polls in channels are always anonymous",
 		"REVOTE_NOT_ALLOWED":                "votes in this poll can't be changed",
 		"MESSAGE_POLL_CLOSED":               "this poll is closed",
+		"BOT_INLINE_DISABLED":               "this bot can't be used inside of messages",
+		"QUERY_ID_INVALID":                  "these results are too old, search again",
+		"RESULT_ID_INVALID":                 "these results are too old, search again",
+		"INLINE_RESULT_EXPIRED":             "these results are too old, search again",
+		"CHAT_SEND_INLINE_FORBIDDEN":        "bots can't be used inside of messages here",
 		"BOT_RESPONSE_TIMEOUT":              "the bot didn't answer",
 		"DATA_INVALID":                      "this button doesn't work any more",
 		"MESSAGE_ID_INVALID":                "that message is gone",
+		"MSG_ID_INVALID":                    "that message is gone",
+		"CHAT_TOO_BIG":                      "Telegram only tells this in small groups",
+		"MSG_TOO_OLD":                       "it's too old, Telegram only remembers this for a while",
+		"MESSAGE_TOO_OLD":                   "it's too old, Telegram only remembers this for a while",
+		"YOUR_PRIVACY_RESTRICTED":           "you hide when you were last online, so Telegram doesn't show you this either",
 		"INVITE_HASH_EXPIRED":               "this invite link has expired",
 		"INVITE_HASH_INVALID":               "this invite link doesn't work",
 		"CHANNELS_TOO_MUCH":                 "you're in too many groups and channels",
@@ -108,11 +123,11 @@ func friendly(err error) error {
 		"ADMINS_TOO_MUCH":                   "there are too many admins already",
 	} {
 		if tgerr.Is(err, code) {
-			return errors.New(text)
+			return errors.New(lang.T(text))
 		}
 	}
 	if rpc, ok := tgerr.As(err); ok && rpc.Type == "SLOWMODE_WAIT" {
-		return fmt.Errorf("slow mode is on, wait %d seconds", rpc.Argument)
+		return errors.New(lang.F("slow mode is on, wait %d seconds", rpc.Argument))
 	}
 	return err
 }
@@ -141,6 +156,7 @@ func (c *Client) inputUser(id int64) (tg.InputUserClass, error) {
 	return nil, errors.New("this isn't a person")
 }
 
+// Members returns a page of members and how many there are in total.
 func (c *Client) Members(ctx context.Context, chatID int64, filter chat.MemberFilter, query string, offset int) ([]chat.Member, int, error) {
 	in, err := c.input(chatID)
 	if err != nil {
@@ -246,7 +262,7 @@ func participant(raw tg.ChannelParticipantClass) (chat.Member, bool) {
 func (c *Client) describe(m *chat.Member, users map[int64]*tg.User) {
 	m.Name, m.Self, m.Title = c.name(m.ID), m.ID == c.selfID, chat.CleanLine(m.Title)
 	if u := users[m.ID]; u != nil {
-		m.Username = chat.CleanLine(u.Username)
+		m.Username = publicName(u.Username, u.Usernames)
 		if u.Bot {
 			m.Status = "bot"
 		} else {
@@ -313,6 +329,7 @@ func (c *Client) basicMembers(ctx context.Context, id int64, filter chat.MemberF
 	return matching(admins, query), len(admins), nil
 }
 
+// SetAdmin changes the rights of a member. No rights means no admin.
 func (c *Client) SetAdmin(ctx context.Context, chatID int64, who chat.Member, rights chat.Right, title string) error {
 	in, err := c.input(chatID)
 	if err != nil {
@@ -339,6 +356,7 @@ func (c *Client) SetAdmin(ctx context.Context, chatID int64, who chat.Member, ri
 	return friendly(err)
 }
 
+// SetTitle changes what is shown next to the name of a member.
 func (c *Client) SetTitle(ctx context.Context, chatID int64, who chat.Member, title string) error {
 	in, err := c.input(chatID)
 	if err != nil {
@@ -361,6 +379,7 @@ func (c *Client) SetTitle(ctx context.Context, chatID int64, who chat.Member, ti
 	return friendly(err)
 }
 
+// Restrict mutes a member until a time, removes or bans them, or lifts all of it.
 func (c *Client) Restrict(ctx context.Context, chatID int64, userID int64, what chat.Restriction, until time.Time) error {
 	in, err := c.input(chatID)
 	if err != nil {
@@ -419,6 +438,7 @@ func muted(until time.Time) tg.ChatBannedRights {
 	return r
 }
 
+// InviteLink returns the link to join a group or channel.
 func (c *Client) InviteLink(ctx context.Context, chatID int64) (string, error) {
 	in, err := c.input(chatID)
 	if err != nil {
@@ -435,6 +455,7 @@ func (c *Client) InviteLink(ctx context.Context, chatID int64) (string, error) {
 	return chat.CleanLine(link.Link), nil
 }
 
+// Rename changes the name of a group or channel.
 func (c *Client) Rename(ctx context.Context, chatID int64, name string) error {
 	in, err := c.input(chatID)
 	if err != nil {
@@ -450,6 +471,7 @@ func (c *Client) Rename(ctx context.Context, chatID int64, name string) error {
 	return friendly(err)
 }
 
+// SetAbout changes the description of a group or channel.
 func (c *Client) SetAbout(ctx context.Context, chatID int64, about string) error {
 	in, err := c.input(chatID)
 	if err != nil {
@@ -459,6 +481,7 @@ func (c *Client) SetAbout(ctx context.Context, chatID int64, about string) error
 	return friendly(err)
 }
 
+// SetSlowMode sets the seconds members wait between messages. 0 turns it off.
 func (c *Client) SetSlowMode(ctx context.Context, chatID int64, seconds int) error {
 	in, err := c.input(chatID)
 	if err != nil {
@@ -474,6 +497,7 @@ func (c *Client) SetSlowMode(ctx context.Context, chatID int64, seconds int) err
 
 // Messages.
 
+// Edit changes the text of one of our messages.
 func (c *Client) Edit(ctx context.Context, chatID int64, id int, text string, ents []chat.Entity) error {
 	in, err := c.input(chatID)
 	if err != nil {
@@ -486,7 +510,11 @@ func (c *Client) Edit(ctx context.Context, chatID int64, id int, text string, en
 	return friendly(err)
 }
 
+// Delete removes messages for us, or for everyone.
 func (c *Client) Delete(ctx context.Context, chatID int64, ids []int, everyone bool) error {
+	if chat.IsSecret(chatID) { // always on both sides
+		return c.secret.with(ctx, chatID, func(x *secret.Chat) (secret.News, error) { return x.Delete(ids), nil })
+	}
 	in, err := c.input(chatID)
 	if err != nil {
 		return err
@@ -499,6 +527,7 @@ func (c *Client) Delete(ctx context.Context, chatID int64, ids []int, everyone b
 	return friendly(err)
 }
 
+// Pin pins a message, or unpins it.
 func (c *Client) Pin(ctx context.Context, chatID int64, id int, pin bool) error {
 	in, err := c.input(chatID)
 	if err != nil {

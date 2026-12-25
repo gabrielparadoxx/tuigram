@@ -4,10 +4,13 @@ package background
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
+	"os"
 	"time"
 
 	"tuigram/internal/chat"
+	"tuigram/internal/lang"
 	"tuigram/internal/notify"
 	"tuigram/internal/photo"
 )
@@ -113,9 +116,15 @@ func Run(ctx context.Context, b chat.Backend, d Desktop, how string, open func(n
 					news(c.ID, true)
 					who := *c
 					go func() {
-						n.Photo = Photo(ctx, b, who)
+						if who.Secret == nil {
+							n.Photo = Photo(ctx, b, who)
+						}
 						d.Show(n)
 					}()
+				}
+			case chat.Call:
+				if how != notify.Off {
+					go d.Tell(notify.Calling(e, how))
 				}
 			case chat.ReadInbox:
 				if e.Unread == 0 {
@@ -126,6 +135,8 @@ func Run(ctx context.Context, b chat.Backend, d Desktop, how string, open func(n
 				if c := chats[e.ChatID]; c != nil {
 					c.Muted = e.Muted
 				}
+			case chat.Notice:
+				fmt.Fprintln(os.Stderr, e.Text)
 			case chat.ChatsChanged:
 				clear(chats) // looked up again when they are needed
 			}
@@ -133,7 +144,7 @@ func Run(ctx context.Context, b chat.Backend, d Desktop, how string, open func(n
 			if r.Kind != notify.Open {
 				news(r.Chat, false)
 			}
-			name := "the chat"
+			name := lang.T("the chat")
 			if c := find(r.Chat); c != nil {
 				name = c.Name
 			}
@@ -142,13 +153,13 @@ func Run(ctx context.Context, b chat.Backend, d Desktop, how string, open func(n
 				problem := ""
 				switch r.Kind {
 				case notify.Open:
-					problem, err = "Couldn't open "+name, open(r)
+					problem, err = lang.F("Couldn't open %s", name), open(r)
 				case notify.Read:
-					problem = "Couldn't mark " + name + " as read"
+					problem = lang.F("Couldn't mark %s as read", name)
 					err = limited(func(ctx context.Context) error { return b.MarkRead(ctx, r.Chat, r.Topic, r.Msg) })
 				case notify.Reply:
 					// The text is in there, so that it isn't lost.
-					problem = "Your reply to " + name + " may not have arrived: “" + r.Text + "”"
+					problem = lang.F("Your reply to %s may not have arrived: “%s”", name, r.Text)
 					text, ents := chat.ParseMarkdown(r.Text)
 					err = limited(func(ctx context.Context) error {
 						_, err := b.Send(ctx, r.Target(), text, ents)

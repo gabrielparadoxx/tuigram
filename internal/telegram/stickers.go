@@ -17,6 +17,7 @@ type (
 	favedStickers  struct{}
 )
 
+// StickerSets returns our recent and favorite stickers and the packs we added.
 func (c *Client) StickerSets(ctx context.Context) ([]chat.StickerSet, error) {
 	out := []chat.StickerSet{{Title: "recent", List: true, Ref: recentStickers{}}, {Title: "favorites", List: true, Ref: favedStickers{}}}
 	sets, err := c.mySets(ctx)
@@ -51,6 +52,7 @@ func (c *Client) mySets(ctx context.Context) ([]tg.StickerSet, error) {
 	return out, nil
 }
 
+// Stickers returns what is in a pack.
 func (c *Client) Stickers(ctx context.Context, set chat.StickerSet) ([]chat.File, error) {
 	switch ref := set.Ref.(type) {
 	case recentStickers:
@@ -75,6 +77,7 @@ func (c *Client) Stickers(ctx context.Context, set chat.StickerSet) ([]chat.File
 	return nil, errors.New("unknown sticker set")
 }
 
+// SavedGIFs returns the GIFs we saved.
 func (c *Client) SavedGIFs(ctx context.Context) ([]chat.File, error) {
 	res, err := c.api.MessagesGetSavedGifs(ctx, 0)
 	if r, ok := res.(*tg.MessagesSavedGifs); ok {
@@ -93,6 +96,7 @@ func files(docs []tg.DocumentClass) []chat.File {
 	return out
 }
 
+// Resend sends a file Telegram already has, such as a sticker.
 func (c *Client) Resend(ctx context.Context, to chat.Target, f chat.File) (chat.Message, error) {
 	ref, ok := f.Ref.(fileRef)
 	if !ok || ref.doc == nil {

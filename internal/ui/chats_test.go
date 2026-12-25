@@ -85,6 +85,7 @@ func TestClearDeleteLeave(t *testing.T) {
 	run(m, m.openProfile(meron))
 	pickItem(t, m, "clear chat…")
 	pickLabel(t, m, "only for me")
+	pickLabel(t, m, "yes, only for me")
 	if m.chat(meron) == nil || len(m.conv.msgs) != 0 {
 		t.Error("the chat should be there, but empty")
 	}
@@ -92,6 +93,7 @@ func TestClearDeleteLeave(t *testing.T) {
 	run(m, m.openProfile(meron))
 	pickItem(t, m, "delete chat…")
 	pickLabel(t, m, "for me and Meron")
+	pickLabel(t, m, "yes, for me and Meron")
 	if m.chat(meron) != nil || m.conv.chat != nil || m.composer.Value() != "" {
 		t.Error("the chat is still here")
 	}
@@ -102,8 +104,58 @@ func TestClearDeleteLeave(t *testing.T) {
 	run(m, m.openProfile(nerds))
 	pickItem(t, m, "leave group…")
 	pickLabel(t, m, "leave")
+	pickLabel(t, m, "yes, leave")
 	if m.chat(nerds) != nil {
 		t.Error("still in the group")
+	}
+}
+
+// Slips of the mouse or keyboard don't get past the second question.
+func TestAsksTwice(t *testing.T) {
+	for _, size := range [][2]int{{120, 40}, {64, 18}, {30, 12}} {
+		for _, first := range []string{"only for me", "for me and Meron"} {
+			m := setup(t)
+			m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+			run(m, m.openProfile(meron))
+			pickItem(t, m, "delete chat…")
+			screen(m)
+			at := -1
+			for i, it := range m.menu.items {
+				if it.label == first {
+					at = i
+				}
+			}
+			m.menu.cursor = at
+			_, space := m.menuHead(m.width-m.sidebarWidth(), m.height-1)
+			row := at - m.menu.top
+			run(m, m.choose(at))
+			if m.menu == nil || !m.menu.second || m.menu.cursor != 0 || m.chat(meron) == nil {
+				t.Fatalf("%v %q: no second question", size, first)
+			}
+			checkSize(t, m)
+			if row < space { // the same spot again
+				run(m, m.choose(m.menu.top+row))
+			}
+			if m.chat(meron) == nil {
+				t.Fatalf("%v %q: a double click deleted the chat", size, first)
+			}
+		}
+	}
+
+	m := setup(t)
+	run(m, m.openProfile(meron))
+	pickItem(t, m, "delete chat…")
+	pickLabel(t, m, "only for me")
+	run(m, press(m, tea.KeyEnter)) // on cancel
+	if m.menu != nil || m.profile == nil || m.chat(meron) == nil {
+		t.Fatal("cancel should go back to the profile")
+	}
+	pickItem(t, m, "delete chat…")
+	pickLabel(t, m, "only for me")
+	press(m, 'j') // past the gap
+	run(m, press(m, tea.KeyEnter))
+	if m.chat(meron) != nil {
+		t.Error("not deleted after saying yes twice")
 	}
 }
 
@@ -112,7 +164,7 @@ func TestProfileActions(t *testing.T) {
 	open(m, meron)
 	run(m, m.openProfile(meron))
 	s := labels(m.profileItems())
-	for _, want := range []string{"2 saved messages", "130 photos", "1 audio file", "12 shared links", "3 GIFs",
+	for _, want := range []string{"2 saved messages", "130 photos", "5 audio files", "12 shared links", "3 GIFs",
 		"2 groups in common", "share this contact…", "edit contact…", "delete contact…", "block…"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("no %q in %s", want, s)
@@ -130,9 +182,11 @@ func TestProfileActions(t *testing.T) {
 	}
 	act("block…")
 	pickLabel(t, m, "block")
+	pickLabel(t, m, "yes, block")
 	act("unblock")
 	act("delete contact…")
 	pickLabel(t, m, "delete contact")
+	pickLabel(t, m, "yes, delete contact")
 	act("add to contacts…")
 	m.prompt.input.SetValue("Meri")
 	run(m, press(m, tea.KeyEnter))
@@ -209,5 +263,66 @@ func TestOnlyWebLinksOpen(t *testing.T) {
 			t.Errorf("%q would be opened", l)
 		}
 		m.noticeIsErr = false
+	}
+}
+
+func TestGroupProfileFromMessages(t *testing.T) {
+	m := setup(t)
+	open(m, nerds)
+	m.setFocus(onMessages)
+	m.conv.move(-1) // someone else's message
+	if msg := m.selected(); msg == nil || msg.Out || msg.SenderID == nerds {
+		t.Fatal("pick a message from someone else:", msg)
+	}
+	cmd := press(m, 'p')
+	if m.profile == nil || m.profile.id != nerds {
+		t.Fatal("p should open the group, not the sender")
+	}
+	finish(m, cmd)
+	var labels []string
+	for _, it := range m.profileItems() {
+		labels = append(labels, it.label)
+	}
+	all := strings.Join(labels, " | ")
+	for _, want := range []string{"photos", "videos", "files", "shared links", "voice messages"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("no %q in %s", want, all)
+		}
+	}
+}
+
+// finish runs what a command starts, and what that starts.
+func finish(m *Model, cmd tea.Cmd) {
+	if cmd == nil {
+		return
+	}
+	switch msg := cmd().(type) {
+	case tea.BatchMsg:
+		for _, c := range msg {
+			finish(m, c)
+		}
+	case nil:
+	default:
+		m.Update(msg)
+	}
+}
+
+func TestGroupNameTwice(t *testing.T) {
+	m := setup(t)
+	open(m, nerds)
+	clickName := func() {
+		m.View() // lays out what can be clicked
+		finish(m, m.click(tea.Mouse{X: m.sidebarWidth() + 12, Y: 0, Button: tea.MouseLeft}))
+	}
+	clickName()
+	if m.members == nil || m.members.chatID != nerds {
+		t.Fatal("the first click should list the members")
+	}
+	clickName()
+	if m.members != nil || m.profile == nil || m.profile.id != nerds {
+		t.Fatal("the second click should open the group")
+	}
+	if !strings.Contains(screen(m), "photos") {
+		t.Error("no shared photos on the group's page")
 	}
 }
