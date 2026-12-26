@@ -1,0 +1,2 @@
+# Not needed to build, so left out of source archives and packages.
+/docs/demo.* export-ignore

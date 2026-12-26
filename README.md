@@ -3,6 +3,11 @@
 A mouse-friendly Telegram client for the terminal, with video, stickers, polls,
 bots and secret chats.
 
+![tuigram in a terminal: a group chat, a video playing, moving stickers, a GIF
+search and a picture search](docs/demo.gif)
+
+[Watch the whole demo with sound](docs/demo.mp4). The chats in it are made up.
+
 - **Media in the chat:** photos, albums, stickers, GIFs, and videos with sound
 - **Keyboard or mouse:** short keys for everything common, and buttons, menus,
   scroll bars and text selection for the mouse
@@ -366,3 +371,8 @@ Hide names and messages in screenshots, and never post `session.json` or
 
 [MIT](LICENSE). The libraries tuigram is built from have
 [their own licenses](THIRD-PARTY-LICENSES).
+
+The demo video has a shortened clip from *Caminandes: Gran Dillama*, © Blender
+Foundation, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/), and stickers
+from [Noto animated emoji](https://googlefonts.github.io/noto-emoji-animation/) by
+Google, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
