@@ -256,7 +256,7 @@ func (h *heading) put(text string, style lipgloss.Style, act func() tea.Cmd) {
 	if act != nil {
 		h.m.zone(h.x+h.at, h.y, w+1, act)
 	}
-	h.text += style.Render(text) + "  "
+	h.text += style.Render(shown(text)) + "  "
 	h.at += w + 2
 }
 
@@ -265,7 +265,7 @@ func (m *Model) packsPane(width, height int) []string {
 	x, inner := m.sidebarWidth()+2, width-4
 	head := &heading{m: m, x: x, y: 1}
 	m.closeZone(width, func() tea.Cmd { m.closePack(); return nil })
-	problem := func(err error) string { return sRed.Render(cut(chat.CleanLine(tr(err.Error())), inner)) }
+	problem := func(err error) string { return sRed.Render(fit(chat.CleanLine(tr(err.Error())), inner)) }
 
 	if p := v.open; p != nil {
 		g := m.packGrid()
@@ -284,7 +284,7 @@ func (m *Model) packsPane(width, height int) []string {
 		rows := []string{cut(head.text, inner), ""}
 		switch {
 		case p.loading:
-			rows = append(rows, sDim.Render(tr("loading…")))
+			rows = append(rows, sDim.Render(shown(tr("loading…"))))
 		case p.err != nil:
 			rows = append(rows, problem(p.err))
 		default:
@@ -307,7 +307,7 @@ func (m *Model) packsPane(width, height int) []string {
 	}
 	rows := []string{cut(head.text, inner), ""}
 	if v.tab == foundPacks {
-		rows[1] = sSubtext.Render(cut(trf("matching “%s”", v.query), inner))
+		rows[1] = sSubtext.Render(fit(trf("matching “%s”", v.query), inner))
 	}
 	space := max(1, height-2-len(rows))
 	v.top = scrolled(v.top, v.cursor, 1, space)
@@ -321,7 +321,7 @@ func (m *Model) packsPane(width, height int) []string {
 		if s.Installed {
 			action, style = tr("remove"), sDim
 		}
-		line := between(sText.Render(s.Title)+sDim.Render("  "+plural(s.Count, "sticker")), style.Render(action), inner-2)
+		line := between(sText.Render(fit(s.Title, inner-3-ansi.StringWidth(action)))+sDim.Render("  "+shown(plural(s.Count, "sticker"))), style.Render(shown(action)), inner-2)
 		y := 1 + len(rows)
 		m.zone(x, y, inner, func() tea.Cmd { v.cursor = i; return m.openPack(s) })
 		m.zone(x+inner-ansi.StringWidth(action)-1, y, ansi.StringWidth(action)+1, func() tea.Cmd { v.cursor = i; return m.install(s) })
@@ -334,11 +334,11 @@ func (m *Model) packsPane(width, height int) []string {
 	}
 	switch {
 	case v.loading:
-		rows = append(rows, sDim.Render(tr("  loading…")))
+		rows = append(rows, sDim.Render(shownAfter(tr("  loading…"))))
 	case v.err != nil:
 		rows = append(rows, problem(v.err))
 	case len(v.sets) == 0:
-		rows = append(rows, sDim.Render(tr("  no packs")))
+		rows = append(rows, sDim.Render(shownAfter(tr("  no packs"))))
 	}
 	return box(rows[:min(len(rows), max(0, height-2))], tr("sticker packs"), tr("esc: back"), width, height, cAccent)
 }

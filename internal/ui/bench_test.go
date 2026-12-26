@@ -21,3 +21,22 @@ func benchModel(b *testing.B) *Model {
 	run(m, m.animate())
 	return m
 }
+
+// BenchmarkChoose goes through a long chat, which has to stay quick.
+func BenchmarkChoose(b *testing.B) {
+	m := benchModel(b)
+	c := &m.conv
+	base := c.msgs[0]
+	base.Album, base.File, base.Media = 0, nil, ""
+	c.msgs = nil
+	for i := range 5000 {
+		base.ID = i + 1
+		c.msgs = append(c.msgs, base)
+	}
+	c.layout()
+	m.focus = onMessages
+	for b.Loop() {
+		m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
+		m.View()
+	}
+}

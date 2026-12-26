@@ -18,6 +18,8 @@ type finder struct {
 	chatID      int64 // 0 for everywhere
 	topic       int
 	name, query string
+	words       string // of the query, without the filters
+	find        chat.SearchQuery
 	list        []chat.Message // newest first
 	cursor, top int
 	loading     bool
@@ -33,23 +35,30 @@ type finderMsg struct {
 
 // askSearch asks what to look for in a chat, or everywhere.
 func (m *Model) askSearch(id int64) tea.Cmd {
-	title, name, topic, was := tr("search all messages"), tr("all chats"), 0, ""
-	if c := m.chat(id); c != nil {
+	was := ""
+	if m.finder != nil && m.finder.chatID == id {
+		was = m.finder.query
+	}
+	return m.askSearchFor(id, was)
+}
+
+func (m *Model) askSearchFor(id int64, was string) tea.Cmd {
+	title, name, topic := tr("search all messages"), tr("all chats"), 0
+	c := m.chat(id)
+	if c != nil {
 		title, name = trf("search in %s", c.Name), c.Name
 		if m.conv.chat == c {
 			topic = m.conv.topic
 		}
 	}
-	if m.finder != nil && m.finder.chatID == id {
-		was = m.finder.query
-	}
-	return m.ask(title, tr("words in the message"), was, 100, func(q string) tea.Cmd {
-		if q == "" {
+	cmd := m.ask(title, tr("words in the message, filters, or both"), was, 200, func(typed string) tea.Cmd {
+		if typed == "" {
 			return nil
 		}
-		m.finder = &finder{chatID: id, topic: topic, name: name, query: q}
-		return m.loadFinder()
+		return m.startSearch(id, topic, name, typed)
 	})
+	m.prompt.tips = m.searchTips(c)
+	return cmd
 }
 
 func (m *Model) loadFinder() tea.Cmd {
@@ -58,14 +67,14 @@ func (m *Model) loadFinder() tea.Cmd {
 		return nil
 	}
 	v.loading = true
-	before := 0
+	q := v.find
 	if n := len(v.list); n > 0 {
-		before = v.list[n-1].ID
+		q.Before = v.list[n-1].ID
 	}
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(m.ctx, requestTimeout)
 		defer cancel()
-		list, err := m.backend.Search(ctx, v.chatID, v.topic, v.query, before, finderPage)
+		list, err := m.backend.Search(ctx, q)
 		return finderMsg{v, list, err}
 	}
 }
@@ -138,16 +147,17 @@ func (m *Model) finderPane(width, height int) []string {
 		for y := range 2 {
 			m.zone(x, 1+len(rows)+y, inner, func() tea.Cmd { v.cursor = i; return m.jump(msg) })
 		}
-		rows = append(rows, bar+between(sAccent.Render(who), sDim.Render(lang.Date(msg.Date, "2 Jan 2006, 15:04")), inner-2),
-			bar+snippet(msg.Summary(), v.query, inner-2))
+		when := shown(lang.Date(msg.Date, "2 Jan 2006, 15:04"))
+		rows = append(rows, bar+between(sAccent.Render(fit(who, inner-3-ansi.StringWidth(when))), sDim.Render(when), inner-2),
+			bar+shown(snippet(msg.Summary(), v.words, inner-2)))
 	}
 	switch {
 	case v.err != nil:
-		rows = append(rows, sRed.Render(cut("  "+chat.CleanLine(tr(v.err.Error())), inner)))
+		rows = append(rows, sRed.Render("  "+fit(chat.CleanLine(tr(v.err.Error())), inner-2)))
 	case v.loading && len(v.list) == 0:
-		rows = append(rows, sDim.Render(tr("  searching…")))
+		rows = append(rows, sDim.Render(shownAfter(tr("  searching…"))))
 	case len(v.list) == 0:
-		rows = append(rows, sDim.Render(tr("  nothing found")))
+		rows = append(rows, sDim.Render(shownAfter(tr("  nothing found"))))
 	}
 	m.statusZones(0, tr("/: search again · esc: close"))
 	return box(rows[:min(len(rows), max(0, height-2))], trf("“%s” in %s", v.query, v.name), tr("/: search again · esc: close"), width, height, cAccent)

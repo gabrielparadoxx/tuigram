@@ -147,7 +147,7 @@ func (m *Model) takeShared(i int) tea.Cmd {
 	msg := v.list[i]
 	switch {
 	case msg.Link != "":
-		return m.openLink(msg.Link)
+		return m.askLink(msg.Link)
 	case msg.File != nil:
 		return m.openFile(msg)
 	}
@@ -196,9 +196,9 @@ func (m *Model) sharedPane(width, height int) []string {
 				case !v.pictures():
 					text = m.sharedRow(msg, w-2)
 				case l == h-1:
-					text = sDim.Render(pictureLabel(msg))
+					text = sDim.Render(fit(pictureLabel(msg), w-1))
 				case l == 0 && !msg.File.HasPicture():
-					text = sDim.Render(tr("no preview"))
+					text = sDim.Render(shown(tr("no preview")))
 				}
 				lines[l] += style.Render(pad(cut(" "+text, w), w))
 				m.zone(x+c*w, 1+(r-v.top)*h+l, w, func() tea.Cmd { return m.takeShared(i) })
@@ -208,11 +208,11 @@ func (m *Model) sharedPane(width, height int) []string {
 	}
 	switch {
 	case v.err != nil:
-		rows = append(rows, sRed.Render(cut(" "+chat.CleanLine(tr(v.err.Error())), width-4)))
+		rows = append(rows, sRed.Render(" "+fit(chat.CleanLine(tr(v.err.Error())), width-5)))
 	case v.loading && len(v.list) == 0:
-		rows = append(rows, sDim.Render(tr(" loading…")))
+		rows = append(rows, sDim.Render(shownAfter(tr(" loading…"))))
 	case len(v.list) == 0:
-		rows = append(rows, sDim.Render(tr(" nothing here")))
+		rows = append(rows, sDim.Render(shownAfter(tr(" nothing here"))))
 	}
 	title := kindTitle(v.kind)
 	m.closeZone(width, func() tea.Cmd { m.shared = nil; return nil })
@@ -246,11 +246,12 @@ func (m *Model) sharedRow(msg chat.Message, width int) string {
 	if p := m.play; p != nil && p.msgID == msg.ID && p.chatID == msg.ChatID {
 		mark = sAccent.Render("♪ ")
 	}
-	date := sDim.Render(lang.Date(msg.Date, "2 Jan 2006"))
+	date := sDim.Render(fit(lang.Date(msg.Date, "2 Jan 2006"), width))
 	if msg.File != nil && msg.File.Size > 0 && m.shared.kind == chat.Files {
 		date = sDim.Render(fileSize(msg.File.Size)+"  ") + date
 	}
-	return between(mark+sText.Render(chat.CleanLine(text)), date, width)
+	room := width - 1 - lipgloss.Width(date) - lipgloss.Width(mark)
+	return between(mark+sText.Render(fit(chat.CleanLine(text), room)), date, width)
 }
 
 func fileSize(n int64) string {

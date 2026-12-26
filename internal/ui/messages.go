@@ -12,6 +12,7 @@ import (
 
 	"tuigram/internal/chat"
 	"tuigram/internal/lang"
+	"tuigram/internal/rtl"
 )
 
 // conversation is the scrollable message list of the open chat.
@@ -33,6 +34,8 @@ type conversation struct {
 	// previews is how links are shown, one of the Previews settings.
 	previews string
 	spans    map[int]span
+	// owners are the photos of albums in a line, which are chosen one by one.
+	owners map[int][]int
 	// post is shown on top of its comments, and back is where they were opened.
 	post, back *chat.Message
 	// grid is the album the message being drawn stands for.
@@ -48,6 +51,19 @@ type conversation struct {
 	topicName string
 	closed    bool // nobody can write in the topic
 	readTo    int  // the newest we told the server we saw in the topic
+
+	// Where to start reading: a line stands above the first message after
+	// newAfter. landing is set until the conversation was scrolled there, and
+	// seenTo is how far it was read since.
+	hasNew   bool
+	landing  bool
+	newAfter int
+	newLine  int
+	seenTo   int
+	// keepMark is set after marking the open chat as unread, which looking at
+	// it would undo at once.
+	keepMark bool
+	pins     []chat.Message // newest first
 
 	marked   map[int]bool // picked to forward or delete together
 	revealed map[int]bool // hidden parts are shown
@@ -140,6 +156,8 @@ func (c *conversation) move(by int) {
 	}
 	i, found := c.find(c.selected)
 	switch {
+	case !found && !c.follow:
+		i = c.onScreen(by < 0)
 	case !found:
 		i = len(c.msgs) - 1
 	default:
@@ -149,14 +167,13 @@ func (c *conversation) move(by int) {
 }
 
 func (c *conversation) choose(id int) {
-	c.selected = id
-	c.layout()
+	c.selected = id // view marks it, so nothing has to be drawn again
 	s := c.spans[id]
 	if s.to-c.offset > c.height {
 		c.offset = s.to - c.height
 	}
-	if s.from < c.offset {
-		c.offset = s.from
+	if top := s.from - c.barRows(); top < c.offset {
+		c.offset = max(0, top)
 	}
 	if id == c.msgs[0].ID {
 		c.offset = 0
@@ -199,7 +216,11 @@ func (c *conversation) layout() {
 			keyboard = c.msgs[i].ID
 		}
 	}
-	c.spans = make(map[int]span, len(c.msgs))
+	if c.barRows() > 0 {
+		c.lines = append(c.lines, "") // so that the bar hides nothing at the very top
+	}
+	c.newLine = -1
+	c.spans, c.owners = make(map[int]span, len(c.msgs)), map[int][]int{}
 	if c.post != nil {
 		c.drawPost()
 	} else if c.exhausted && len(c.msgs) > 0 {
@@ -214,6 +235,16 @@ func (c *conversation) layout() {
 				c.lines = append(c.lines, "")
 			}
 			c.lines = append(c.lines, c.rule(dayName(m.Date, time.Now())))
+		}
+		if c.hasNew && c.newLine < 0 && !m.Out && !m.Pending && m.ID > c.newAfter {
+			if c.newLine = len(c.lines) - 1; !newDay {
+				if len(c.lines) > 0 {
+					c.lines = append(c.lines, "")
+				}
+				c.newLine = len(c.lines)
+			}
+			c.lines = append(c.lines, sAccent.Render(ansi.Strip(c.rule(tr("new messages")))))
+			newDay = true // the sender is named again below it
 		}
 		header := newDay || prev.Service || prev.SenderID != m.SenderID || m.Date.Sub(prev.Date) > 10*time.Minute
 		// Pictures, sounds and files stand apart from what is around them.
@@ -312,21 +343,15 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 			ids := []int{m.ID}
 			if o, ok := owners[i]; ok {
 				ids = o
+				c.owners[len(c.lines)+i] = o
 			}
-			selected := slices.Contains(ids, c.selected)
-			bar := " "
+			bar := noMark
 			if slices.ContainsFunc(ids, func(id int) bool { return c.marked[id] }) {
-				bar = sYellow.Render("◆")
+				bar = picked()
 			}
 			if !mine {
-				if selected {
-					bar = sAccent.Render("▌")
-				}
 				out[i] = bar + " " + l
 				continue
-			}
-			if selected {
-				bar = sAccent.Render("▐")
 			}
 			w := widths[i]
 			out[i] = strings.Repeat(" ", max(0, full-w)) + pad(l, w) + " " + bar
@@ -335,7 +360,7 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 	}
 
 	if m.Service {
-		for _, l := range wrap(m.Text, width-2) {
+		for _, l := range wrapShown(m.Text, width-2) {
 			add(sDim.Italic(true).Render("· " + l))
 		}
 		return finish()
@@ -353,7 +378,7 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 		if c.chat.Kind == chat.Group && !mine {
 			photo = c.face(m, len(out)) + " "
 		}
-		add(photo + name.Bold(true).Render(cut(m.Sender, width-len(stamp)-5)) + "  " + sDim.Render(stamp))
+		add(photo + name.Bold(true).Render(fit(m.Sender, width-len(stamp)-5)) + "  " + sDim.Render(stamp))
 	}
 	if m.Forward != "" {
 		line := sDim.Render(tr("↪ forwarded from ")) + sSubtext.Render(m.Forward)
@@ -361,7 +386,7 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 			line = sDim.Render(tr("↪ forwarded from ")) + sAccent.Render(m.Forward)
 			touch(spot{w: min(width, 17+ansi.StringWidth(m.Forward)), kind: onForward})
 		}
-		add(cut(line, width))
+		add(fit(line, width))
 	}
 	// A comment on the post itself has no quote: the post is on top.
 	if m.ReplyTo != 0 && (c.post == nil || m.ReplyTo != c.post.ID) {
@@ -381,7 +406,7 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 			quote = "“" + m.Quoted + "”"
 		}
 		touch(spot{w: min(width, 2+ansi.StringWidth(quote)), kind: onQuote})
-		add(sLine.Render("┃ ") + sSubtext.Render(cut(quote, width-2)))
+		add(sLine.Render("┃ ") + sSubtext.Render(shownAs(cut(quote, width-2))))
 	}
 	switch {
 	case c.grid != nil:
@@ -399,13 +424,13 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 	case m.Place != nil:
 		label := "[" + m.Media + "]"
 		touch(spot{w: min(width, ansi.StringWidth(label)), kind: onPlace})
-		add(sYellow.Render(cut(label, width)))
+		add(sYellow.Render(fit(label, width)))
 		where := fmt.Sprintf("%.5f, %.5f", m.Place.Lat, m.Place.Long)
 		if m.Place.Address != "" {
 			where = m.Place.Address
 		}
 		touch(spot{w: min(width, 13+ansi.StringWidth(where)), kind: onPlace})
-		add(sDim.Render(cut(trf("%s · show a map", where), width)))
+		add(sDim.Render(shownParts(cut(trf("%s · show a map", where), width))))
 	case m.File.Playable():
 		add(c.soundLine(m, width))
 	case m.Media != "":
@@ -433,11 +458,11 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 				add("")
 			}
 			if m.File.Kind != chat.Photo && m.File.Kind != chat.Sticker {
-				add(sYellow.Render(cut("["+m.Media+"]", width)))
+				add(sYellow.Render(fit("["+m.Media+"]", width)))
 			}
 			break
 		}
-		add(sYellow.Render(cut("["+m.Media+"]", width)))
+		add(sYellow.Render(fit("["+m.Media+"]", width)))
 	}
 
 	// The preview of a link goes under the text, unless it was sent above it.
@@ -471,10 +496,10 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 
 	var tail string
 	if m.Pinned {
-		tail += sDim.Render(tr(" pinned"))
+		tail += sDim.Render(shownAfter(tr(" pinned")))
 	}
 	if m.Edited {
-		tail += sDim.Render(tr(" edited"))
+		tail += sDim.Render(shownAfter(tr(" edited")))
 	}
 	if m.Timer > 0 {
 		tail += sDim.Render(" " + chat.Span(m.Timer))
@@ -493,31 +518,42 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 		from := len(out)
 		hidden := hidesSomething(m) && !c.revealed[m.ID]
 		for _, p := range pieces(m.Text, m.Entities, !hidden) {
-			lines, skip := []string(nil), 0
+			var lines []string // in the order they're read
+			var drawn []rtl.Line
+			skip := 0
 			if p.code >= 0 {
 				lines, skip = codeLines(p.text, m.Entities[p.code].Lang, width), 1
+				for _, l := range lines {
+					drawn = append(drawn, rtl.Lines(direction, []string{l}, rtl.Left)...)
+				}
 			} else {
-				lines = rich(p.text, p.ents, width, !hidden)
+				for _, part := range rich(p.text, p.ents, width, !hidden) {
+					lines = append(lines, part...)
+					drawn = append(drawn, rtl.Lines(direction, part, rtl.Auto)...)
+				}
 			}
 			if !hidden { // else a copy would show it
 				start := p.from
 				if p.code >= 0 {
 					start += len(p.text) - len(strings.TrimLeft(p.text, "\n"))
 				}
-				c.texts = append(c.texts, textPart{id: m.ID, line: len(out) + skip, lines: lines[skip:], from: start, to: p.from + len(p.text)})
+				c.texts = append(c.texts, textPart{id: m.ID, line: len(out) + skip, lines: lines[skip:], drawn: drawn[skip:], from: start, to: p.from + len(p.text)})
 			}
 			if p.code >= 0 {
-				for _, l := range lines {
-					touch(spot{w: ansi.StringWidth(l), kind: onCode, i: p.code})
-					add(l)
+				for _, l := range drawn {
+					touch(spot{w: ansi.StringWidth(l.Text), kind: onCode, i: p.code})
+					add(l.Text)
 				}
 				continue
 			}
-			for _, l := range lines {
-				if hidden && strings.Contains(l, "░") {
-					touch(spot{w: ansi.StringWidth(l), kind: onSpoiler})
+			for _, l := range drawn {
+				if hidden && strings.Contains(l.Text, "░") {
+					touch(spot{w: ansi.StringWidth(l.Text), kind: onSpoiler})
 				}
-				add(l)
+				if l.Slots != nil { // joined letters may have left some space
+					l.Text = strings.TrimRight(l.Text, " ")
+				}
+				add(l.Text)
 			}
 		}
 		blocks = append(blocks, [2]int{from, len(out)})
@@ -563,7 +599,7 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 			label = trf("%s leave a comment", icons.comment)
 		}
 		touch(spot{w: ansi.StringWidth(label), kind: onComments})
-		add(sAccent.Render(label))
+		add(sAccent.Render(shown(label)))
 	}
 	if len(m.Buttons) > 0 && (!m.Keyboard || keyboard) {
 		from := len(out)
@@ -580,7 +616,7 @@ func (c *conversation) message(m *chat.Message, header, keyboard bool) []string 
 }
 
 func (c *conversation) rule(label string) string {
-	label = " " + label + " "
+	label = " " + shown(label) + " "
 	side := max(0, (c.width-ansi.StringWidth(label))/2)
 	return sLine.Render(strings.Repeat("─", side)) + sDim.Render(label) +
 		sLine.Render(strings.Repeat("─", max(0, c.width-side-ansi.StringWidth(label))))
@@ -594,10 +630,43 @@ func (c *conversation) view() []string {
 		out = append(out, make([]string, c.height-len(c.lines))...)
 	}
 	out = append(out, c.lines[min(c.offset, end):end]...)
+	shown := out[c.height-min(c.height, len(c.lines)):]
+	c.point(shown, c.offset)
 	if c.part.id != 0 {
-		c.highlight(out[c.height-min(c.height, len(c.lines)):], c.offset)
+		c.highlight(shown, c.offset)
 	}
 	return out
+}
+
+// noMark and picked are at the outer edge of each line of a message.
+const noMark = " "
+
+func picked() string { return sYellow.Render("◆") }
+
+// point puts a bar next to the chosen message. It's done to the lines on the
+// screen, as drawing all messages again for every step is slow in long chats.
+func (c *conversation) point(lines []string, first int) {
+	i, ok := c.find(c.selected)
+	if !ok {
+		return
+	}
+	mine, s := c.mine(&c.msgs[i]), c.spans[c.selected]
+	for at := max(s.from, first); at < min(s.to, first+len(lines)); at++ {
+		if ids, ok := c.owners[at]; ok && !slices.Contains(ids, c.selected) {
+			continue // another photo of the album
+		}
+		l := &lines[at-first]
+		for _, mark := range []string{picked(), noMark} {
+			if mine && strings.HasSuffix(*l, mark) {
+				*l = strings.TrimSuffix(*l, mark) + sAccent.Render("▐")
+				break
+			}
+			if !mine && strings.HasPrefix(*l, mark) {
+				*l = sAccent.Render("▌") + strings.TrimPrefix(*l, mark)
+				break
+			}
+		}
+	}
 }
 
 func wrap(s string, width int) []string {
@@ -752,7 +821,7 @@ func (c *conversation) drawPost() {
 	if len(lines) > 3 {
 		lines = append(lines[:3:3], "…")
 	}
-	for _, l := range lines {
+	for _, l := range ordered(lines) {
 		c.spots = append(c.spots, spot{line: len(c.lines), col: 0, w: min(c.width, 2+ansi.StringWidth(l)), kind: onPost})
 		c.lines = append(c.lines, sLine.Render("┃ ")+sSubtext.Render(cut(l, c.width-4)))
 	}
@@ -766,7 +835,7 @@ func (c *conversation) face(m *chat.Message, line int) string {
 		c.faces = append(c.faces, face{len(c.lines) + line, m.SenderID, m.SenderPhoto})
 		return "  "
 	}
-	letter := strings.TrimSpace(initials(m.Sender))
+	letter := firstLetters(m.Sender)
 	if r := []rune(letter); len(r) > 1 {
 		letter = string(r[:1])
 	}

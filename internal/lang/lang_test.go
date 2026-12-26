@@ -28,7 +28,7 @@ var (
 	verbs = regexp.MustCompile(`%(\[\d\])?[a-z%]`)
 	latin = regexp.MustCompile(`[A-Za-z]{2}`)
 	// Keys, names and numbers are the same everywhere.
-	same = regexp.MustCompile(`^(ctrl|alt|shift)\+\S+$|^(enter|space|tab|esc|ok|GIF|%s:|\[text\]\(link\)|/ ctrl\+f|@pic cats|space \[ \] x|%gx|tuigram \(%d\)|[jkgGMASvbfpnuryed ]+|(alt|ctrl)\+\S+ (alt|ctrl)\+\S+|1-9 F|o enter)$`)
+	same = regexp.MustCompile(`^(ctrl|alt|shift)\+\S+$|^(enter|space|tab|esc|ok|GIF|%s:|\[text\]\(link\)|/ ctrl\+f|@pic cats|space \[ \] x|%gx|tuigram \(%d\)|[jkgGMASTRvbfpnuryed ]+|(alt|ctrl)\+\S+ (alt|ctrl)\+\S+|1-9 F|o enter)$`)
 )
 
 func placeholders(s string) []string {

@@ -19,7 +19,22 @@ type Prompter interface {
 
 const loginAttempts = 3
 
-var errBadAPI = errors.New("Telegram rejected the api_id or api_hash; check them at https://my.telegram.org")
+var (
+	errBadAPI = errors.New("Telegram rejected the api_id or api_hash. Check yours at https://my.telegram.org, or update tuigram if you never entered any")
+	// errSharedAPI can happen to packages, which have the same id for everyone.
+	errSharedAPI = errors.New("Telegram has blocked this api_id, as too many share it. Update tuigram, or put your own api_id and api_hash from https://my.telegram.org in config.toml")
+)
+
+// apiProblem explains errors about the api_id, and is nil for all others.
+func apiProblem(err error) error {
+	switch {
+	case tgerr.Is(err, "API_ID_INVALID"):
+		return errBadAPI
+	case tgerr.Is(err, "API_ID_PUBLISHED_FLOOD"):
+		return errSharedAPI
+	}
+	return nil
+}
 
 func (c *Client) login(ctx context.Context, p Prompter) error {
 	status, err := c.td.Auth().Status(ctx)
@@ -45,8 +60,8 @@ func (c *Client) login(ctx context.Context, p Prompter) error {
 			break
 		}
 		switch {
-		case tgerr.Is(err, "API_ID_INVALID"):
-			return errBadAPI
+		case apiProblem(err) != nil:
+			return apiProblem(err)
 		case tgerr.Is(err, "PHONE_NUMBER_INVALID") && attempt < loginAttempts:
 			p.Say("Telegram doesn't recognise that number, try again.")
 		default:
@@ -108,7 +123,7 @@ func (c *Client) password(ctx context.Context, p Prompter) error {
 
 // Logout ends the session on Telegram's side.
 func (c *Client) Logout(ctx context.Context) error {
-	return c.td.Run(ctx, func(ctx context.Context) error {
+	return c.connect(ctx, func(ctx context.Context) error {
 		status, err := c.td.Auth().Status(ctx)
 		if err != nil || !status.Authorized {
 			return err

@@ -15,7 +15,10 @@ bots and secret chats.
   Ukrainian and Vietnamese
 
 It's written in Go with [Bubble Tea](https://charm.land) and
-[gotd](https://github.com/gotd/td). It is not an official Telegram app.
+[gotd](https://github.com/gotd/td).
+
+**tuigram is an unofficial app.** It uses the Telegram API and is part of the Telegram
+ecosystem, but Telegram doesn't make or check it.
 
 ## Try it
 
@@ -28,12 +31,16 @@ You need Go 1.27.5 or newer. The demo has made-up chats and needs no account:
 
 ## Log in
 
-1. Get an `api_id` and `api_hash` at https://my.telegram.org, under
-   "API development tools".
+1. Get your own `api_id` and `api_hash` at https://my.telegram.org, under
+   "API development tools". It takes about two minutes, and only once.
 2. Run `./tuigram` and enter them.
 3. Enter your phone number and the login code, or press only enter and scan a QR
    code with your phone.
 4. Enter your two-step verification password, if you have one.
+
+Telegram watches accounts that use unofficial apps, to stop spam. Never use tuigram
+for mass messages, and better not with a brand-new number. If your account gets
+banned although you did nothing wrong, write to recover@telegram.org.
 
 `./tuigram -logout` ends the session, and deletes it and the cached media. **It also
 deletes your secret chats,** which exist nowhere else on your side.
@@ -78,9 +85,11 @@ you see boxes, start with `-plain-icons`.
 - Send later, when someone is online, or without a sound
 - Reactions: see them, add yours, take it back
 - Jump through the messages that mention or answer you
+- Pinned messages: the newest on top of the chat, and a list of all
+- Chats open at the first message you haven't read
 - See who has read your message, and when
 - Polls and quizzes: make them, vote, see the results
-- Search in one chat or all of them
+- Search in one chat or all of them, also by person, date, or what is attached
 - Link previews made by Telegram, so the websites never see you
 
 **Media**
@@ -95,6 +104,7 @@ you see boxes, start with `-plain-icons`.
 - Groups, channels, forum topics, and comments on channel posts
 - Your folders from Telegram, and lists for unread, people, groups, channels and
   archived chats
+- Pin chats to the top, and mark them as read or unread without opening them
 - Unsent texts are synced with your other devices
 - Find people and public chats, join with links, create groups and channels
 - Bots: commands, buttons, keyboards, and searching with them (`@gif cats`)
@@ -128,16 +138,45 @@ Press `?` in the app for all of them. In secret chats, some do nothing.
 | `+` | React, or click on a reaction to add the same one |
 | `@` | Go to the next message that mentions you, or click on `@` |
 | `S` | See who has read your message, or click on its `✓✓` |
+| `T` | In the chat list: pin the chat to the top. In a chat: its pinned messages |
+| `R` | Mark a chat as read or unread |
 | `p` | Profile of the chat, or the menu of a secret chat |
 | `m` or right click | Everything you can do with a message |
 | `o` | Open a photo, video, link or poll |
-| `/` | Find a chat, or search the open one |
+| `/` | Find a chat, or [search](#searching) the open one |
+| `ctrl+f` | Search the open chat, or in the chat list all of them |
 | `ctrl+o` | Attach a file |
 | `ctrl+e` `ctrl+s` | Emojis and GIFs, stickers |
 | `ctrl+r` | Record a voice message (while writing) |
 | `ctrl+t` | Send later or quietly, make a poll; in a secret chat its menu |
 | `,` | Settings |
 | `ctrl+q` | Quit |
+
+With a Russian or Ukrainian keyboard layout, the keys keep their places: `о` moves
+down like `j`, and `ctrl+л` jumps to a chat like `ctrl+k`. Text you write isn't
+touched.
+
+## Searching
+
+Add filters to the words, or use them alone. All of them have to match:
+
+| Filter | Finds messages |
+| --- | --- |
+| `from:me`, `from:@name`, `from:anna`, `from:"Anna Maria"` | Of one person. If several people match, you can pick one |
+| `has:photo` | With a `photo`, `video`, `file`, `link`, `voice`, `gif` or `music` |
+| `after:2025-09-01` | From that day on |
+| `before:2025-10-01` | Until the day before, so this and the one above give all of September |
+
+For example `from:hana has:photo after:2025-09-01 beach`.
+
+- Days start at midnight where you are.
+- `from:` only works in one chat, as Telegram can't do it for all of them. In
+  channels it doesn't work either.
+- For all chats, dates need a word or `has:` with them.
+- With only a date, or with `from:` between two people, tuigram goes through the
+  messages itself, up to 2000 at a time.
+- In secret chats everything is searched on your computer.
+- To look for the text itself, put it in quotes: `"has:photo"`.
 
 ## Settings
 
@@ -148,6 +187,7 @@ Change them in the app with `,`, or in `~/.config/tuigram/config.toml`:
 | **General** | | |
 | `language` | `en`, `am`, `ar`, `de`, `es`, `fr`, `id`, `it`, `ko`, `pl`, `pt`, `ru`, `tr`, `uk`, `vi` or `zh` | that of the system |
 | `accent` | A name like `purple`, a code like `"#cba6f7"`, or `terminal` for its cursor color | `purple` |
+| `right_to_left` | `auto`, `full`, `words` or `off`, see [below](#arabic-persian-and-hebrew) | `auto` |
 | **Chats** | | |
 | `link_previews` | `full`, `text` or `off` | `full` |
 | `sync_drafts` | `false` keeps unsent texts on this computer | `true` |
@@ -177,6 +217,8 @@ instead. Restart tuigram afterwards.
   key already did something, move that too, like `j` and `n` here.
 - Letters, signs, and those with `ctrl+` or `alt+` can be moved, also to `f1`–`f12`.
   Keys like `enter`, `esc` and the arrows stay.
+- On a Russian or Ukrainian layout your keys work by their place too. A key moved to
+  a letter like `ю` is on that letter.
 - The help (`?`) and the hints at the bottom show your keys. Some other texts still
   name the usual ones.
 
@@ -219,6 +261,7 @@ themselves, and more.
 
 - **Some reactions:** paid ones and emojis from packs are shown (as `⭐` and `◈`),
   but can't be added
+- **Pinned chats inside your own folders:** `T` pins in the main list
 - **Changing your folders:** make and edit them in Telegram's apps
 - **Drafts in topics and comments:** kept until you quit, but not synced
 - **In secret chats:** sending stickers and GIFs, reactions, edits, forwarding.
@@ -229,7 +272,7 @@ themselves, and more.
 - **Animated stickers** (.tgs) show as a still picture; video stickers move
 - **Some bot buttons:** web apps, payments, logging in, starting a search
 - **Several accounts**
-- **Windows, and ready-made packages**
+- **Windows**
 
 ## Your data
 
@@ -248,6 +291,13 @@ commit it.
 
 ## Problems
 
+**"Telegram has blocked this api_id":** it does that if many people share one. Get
+your own (see [Log in](#log-in)), and put it at the top of
+`~/.config/tuigram/config.toml`:
+
+    api_id = 12345
+    api_hash = "your api_hash"
+
 **Letters show as `▯`:** no font on your computer has them. For rare writing
 systems, install more fonts, such as all of Noto (about 400 MB) on Fedora:
 
@@ -256,6 +306,25 @@ systems, install more fonts, such as all of Noto (about 400 MB) on Fedora:
 **GIFs stop moving:** they play for at least ten seconds, and only while visible
 and while the window has the focus. `a` turns them off or on.
 
+## Arabic, Persian and Hebrew
+
+These are written from right to left, and Arabic letters are joined. Terminals
+differ a lot in how much of that they do, so tuigram can do the rest. If words are
+backwards, in the wrong order, or their letters apart, press `,`, pick *right-to-left
+text*, and take the line that looks right:
+
+| `right_to_left` | What tuigram does | Right for |
+| --- | --- | --- |
+| `full` | Orders the text and joins the letters | Ghostty, foot, Alacritty |
+| `words` | Only orders the words | kitty, unless `force_ltr` is on, then `full` |
+| `off` | Nothing | GNOME Terminal, Konsole, and others that do it all |
+| `auto` | One of these, by the name of the terminal. `off` if it isn't one of those above | |
+
+- Copying, selecting, searching and sending always use the original text.
+- What you are writing isn't ordered, only what is shown.
+- WezTerm and iTerm2 have settings of their own for this, so there `auto` does
+  nothing. In tmux it may not know the terminal either.
+
 ## Languages
 
 tuigram follows the language of your system. To choose another one, press `,`
@@ -263,8 +332,8 @@ and pick *language*. Messages are never translated.
 
 - The translations haven't been checked by native speakers yet. They are in
   `internal/lang`, one line for each text, and corrections are welcome.
-- Arabic has to be chosen by hand, because many terminals can't write from right
-  to left and show it backwards.
+- Arabic has to be chosen by hand, because it depends on the terminal whether it can
+  be read. If it looks wrong, see [above](#arabic-persian-and-hebrew).
 - Times and dates you type stay in English, like `tomorrow 9:00` or `7 March`.
   So do some rare errors, those from Telegram itself, and `tuigram -help`.
 
@@ -273,6 +342,15 @@ and pick *language*. Messages are never translated.
 [CONTRIBUTING.md](CONTRIBUTING.md) explains how the code is laid out, how to run
 the tests, and how to add a feature.
 
+**Found a bug?** [Open an issue](https://github.com/gabrielparadoxx/tuigram/issues)
+with what you did, what happened, your terminal, and what `tuigram -version` says.
+Hide names and messages in screenshots, and never post `session.json` or
+`config.toml`.
+
+**Found a security problem?** Please keep it out of the issues, and see
+[SECURITY.md](SECURITY.md).
+
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The libraries tuigram is built from have
+[their own licenses](THIRD-PARTY-LICENSES).

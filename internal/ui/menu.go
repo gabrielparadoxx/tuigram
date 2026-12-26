@@ -82,6 +82,7 @@ type menuItem struct {
 	always bool   // stays while searching
 	gap    bool   // an empty row or a title, which can't be chosen
 	value  string // what a setting is now, in a column of its own
+	drawn  bool   // the value is already in the order it's shown in
 	// on is set for switches, which keep the menu open.
 	on  *bool
 	run func() tea.Cmd
@@ -220,7 +221,7 @@ func (m *Model) menuHead(width, height int) (rows []string, space int) {
 	mn := m.menu
 	rows = []string{""}
 	if mn.note != "" {
-		for _, l := range wrap(mn.note, width-6) {
+		for _, l := range wrapShown(mn.note, width-6) {
 			rows = append(rows, " "+sSubtext.Render(l))
 		}
 		rows = append(rows, "")
@@ -228,9 +229,9 @@ func (m *Model) menuHead(width, height int) (rows []string, space int) {
 	rows = rows[:min(len(rows), max(1, height-5))]
 	if mn.search {
 		if mn.query == "" {
-			rows = append(rows, "  "+sDim.Render(tr("type to search")))
+			rows = append(rows, "  "+sDim.Render(shown(tr("type to search"))))
 		} else {
-			rows = append(rows, "  "+sAccent.Render(icons.search+" ")+sText.Render(mn.query)+sAccent.Render("▏"))
+			rows = append(rows, "  "+sAccent.Render(icons.search+" ")+sText.Render(shown(mn.query))+sAccent.Render("▏"))
 		}
 	}
 	space = max(1, (height-2-len(rows))/mn.rowHeight())
@@ -274,7 +275,7 @@ func (m *Model) menuPane(width, height int) []string {
 		// Also where nothing can be chosen, or a click there would close it.
 		m.zone(m.sidebarWidth()+1, 1+len(rows), width-2, func() tea.Cmd { return m.choose(i) })
 		if it.gap {
-			rows = append(rows, "  "+sAccent.Bold(true).Render(cut(it.label, width-6)))
+			rows = append(rows, "  "+sAccent.Bold(true).Render(fit(it.label, width-6)))
 			continue
 		}
 		style, mark := sText, "  "
@@ -287,14 +288,21 @@ func (m *Model) menuPane(width, height int) []string {
 				mark = "● "
 			}
 		}
-		line := "  " + mark + it.label
-		if it.note != "" {
-			line += "  " + it.note
+		room := width - 8
+		if it.value != "" {
+			room = column
+		}
+		line := "  " + mark + fitIn(&room, it.label)
+		if it.note != "" && room > 2 {
+			line += "  " + shownParts(cut(it.note, room-2))
 		}
 		value, quiet := "", sSubtext
 		if it.value != "" {
 			line = pad(line, column+4)
-			value = pad("   "+it.value, width-4-column-4)
+			if value = cut(it.value, width-4-column-4-3); !it.drawn {
+				value = shown(value)
+			}
+			value = pad("   "+value, width-4-column-4)
 		} else {
 			line = pad(line, width-4)
 		}
@@ -317,7 +325,8 @@ func (m *Model) menuPane(width, height int) []string {
 type prompt struct {
 	title, note string
 	input       textinput.Model
-	path        bool // tab completes
+	path        bool        // tab completes
+	tips        [][2]string // what can be written, and what it means
 	done        func(string) tea.Cmd
 	back        *menu // where it was opened
 }
@@ -359,8 +368,18 @@ func (m *Model) promptPane(width, height int) []string {
 	p := m.prompt
 	p.input.SetWidth(width - 8)
 	m.statusZones(0, tr("enter: ok · esc: cancel"))
-	return box([]string{"", " " + sSubtext.Render(cut(p.note, width-6)), "", " " + p.input.View()},
-		p.title, tr("enter: ok · esc: cancel"), width, height, cAccent)
+	rows := []string{"", " " + sSubtext.Render(fit(p.note, width-6)), "", " " + p.input.View()}
+	if len(p.tips) > 0 {
+		column := 0
+		for _, tip := range p.tips {
+			column = max(column, ansi.StringWidth(tip[0]))
+		}
+		rows = append(rows, "")
+		for _, tip := range p.tips {
+			rows = append(rows, " "+sAccent.Render(pad(tip[0], column))+"  "+sDim.Render(fit(tip[1], width-7-column)))
+		}
+	}
+	return box(rows, p.title, tr("enter: ok · esc: cancel"), width, height, cAccent)
 }
 
 // doneMsg is the result of an action on the server.
@@ -528,7 +547,7 @@ func (m *Model) pin(msg chat.Message) tea.Cmd {
 			m.conv.msgs[i].Pinned = !msg.Pinned
 			m.conv.layout()
 		}
-		return nil
+		return m.loadPins()
 	})
 }
 

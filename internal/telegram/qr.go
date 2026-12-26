@@ -56,8 +56,8 @@ func (c *Client) loginQR(ctx context.Context, p Prompter) error {
 		return nil
 	case tgerr.Is(err, "SESSION_PASSWORD_NEEDED"):
 		return c.password(ctx, p)
-	case tgerr.Is(err, "API_ID_INVALID"):
-		return errBadAPI
+	case apiProblem(err) != nil:
+		return apiProblem(err)
 	}
 	return fmt.Errorf("logging in with a QR code: %w", err)
 }

@@ -7,6 +7,9 @@
 
 Some tests need `ffmpeg`, `mpv` or `dbus-daemon`. None of them uses your account.
 
+GitHub runs all of this for every pull request, and looks for known vulnerabilities
+(`.github/workflows/test.yml`).
+
 ## Where things are
 
 | Package | What it does |
@@ -23,6 +26,7 @@ Some tests need `ffmpeg`, `mpv` or `dbus-daemon`. None of them uses your account
 | `internal/secret` | The encryption of secret chats and their files on disk. It knows nothing of the network |
 | `internal/keyring` | Keeps their key in the keyring of the desktop |
 | `internal/lang` | The translations, one file for each language |
+| `internal/rtl` | Puts Arabic, Persian and Hebrew in the order in which they're shown. Only for drawing: see `internal/ui/direction.go` |
 
 ## How the interface works
 
@@ -59,9 +63,14 @@ News takes this way: gotd → `Client.handle` → `Backend.Events` → `Model.li
 - **Text from others goes through `chat.Clean`**, `CleanText` or `CleanLine`
   before it's stored in a `chat` type. Otherwise a message could control the
   terminal.
-- **Show the real address before opening a link** from a message (`askLink`).
-- **Files from others go to ffmpeg and mpv only with a forced format** and a list
-  of allowed protocols, as in `internal/video` and `internal/audio`.
+- **What is drawn goes through `shown` or `fit`** once, after it was cut and
+  wrapped, so that text from right to left is in order. Nothing else may use the
+  result: it's no longer the text.
+- **Show the real address before opening a link** from a message (`askLink`), all
+  of it: a list cuts off long ones.
+- **Files from others go to ffmpeg and mpv only with a forced format**, or a list
+  of allowed ones, and a list of allowed protocols, as in `internal/video` and
+  `internal/audio`. Otherwise a file could be a playlist which opens others.
 - **Pictures from others have a limit in pixels** which is checked before
   decoding.
 - **Nothing from a secret chat may leave it in the open.** `Client.input` refuses
@@ -70,3 +79,27 @@ News takes this way: gotd → `Client.handle` → `Backend.Events` → `Model.li
 - What is written to disk is only readable by its owner. `session.json` gives
   access to the account: never log, copy or commit it.
 - Comments say why, not what.
+
+## Making a release
+
+1. Raise `Version` in `internal/telegram/client.go`, and the one in
+   `packaging/tuigram.spec`.
+2. If the libraries changed, collect their licenses again:
+
+       go run packaging/licenses.go > THIRD-PARTY-LICENSES
+
+3. Push, wait until the tests on GitHub pass, then push the tag, like `v0.1.0`.
+
+A test checks the first two.
+
+For Fedora there is `packaging/tuigram.spec`. It takes the source from the tag on
+GitHub, so push that first:
+
+    spectool -g -R packaging/tuigram.spec
+    rpmbuild -bs packaging/tuigram.spec
+
+Our packages have no `api_id` built in: everyone uses their own, so that nobody's
+abuse falls back on someone else. **Never commit or publish yours.** Whoever makes a
+package for themselves can build theirs in:
+
+    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.apiID=ID -X main.apiHash=HASH" -o tuigram .

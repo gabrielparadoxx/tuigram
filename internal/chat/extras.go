@@ -42,6 +42,8 @@ type Topic struct {
 	Name   string
 	Unread int
 	LastID int
+	// ReadInbox is the newest message in it we have read.
+	ReadInbox int
 	// Preview is the newest message.
 	Preview        string
 	Closed, Pinned bool

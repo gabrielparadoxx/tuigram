@@ -235,7 +235,7 @@ func (m *Model) keyPane(width, height int) []string {
 	}
 	rows = append(rows, "")
 	note := trf("Call %s or meet them, and compare this with “Encryption key” in their app. If the colors or numbers are the same, nobody is in between.", v.name)
-	for _, l := range wrap(note, min(60, width-6)) {
+	for _, l := range wrapShown(note, min(60, width-6)) {
 		rows = append(rows, sSubtext.Render(l))
 	}
 	for i := range rows {

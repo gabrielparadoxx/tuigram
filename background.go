@@ -197,7 +197,8 @@ func runBackground(ctx context.Context) error {
 	}
 	lang.Use(conf.Language)
 	session := filepath.Join(dir, "session.json")
-	if _, err := os.Stat(session); err != nil || conf.APIID == 0 || conf.APIHash == "" {
+	id, hash, ok := conf.api()
+	if _, err := os.Stat(session); err != nil || !ok {
 		return errLoggedOut
 	}
 	if conf.Notifications == notify.Off {
@@ -265,7 +266,7 @@ func runBackground(ctx context.Context) error {
 	const first, longest = 5 * time.Second, 5 * time.Minute
 	for wait := first; ; wait = min(2*wait, longest) {
 		started := time.Now()
-		client := telegram.New(conf.APIID, conf.APIHash, session, route)
+		client := telegram.New(id, hash, session, route)
 		client.UseSecrets(secretDir(dir), secretKey, true)
 		err := client.Run(ctx, silent{}, func(ctx context.Context) error {
 			return background.Run(ctx, cache.Wrap(client, store), desktop, conf.Notifications,

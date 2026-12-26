@@ -59,6 +59,7 @@ func (m *Model) show(c *chat.Chat, topic *chat.Topic, at int) tea.Cmd {
 	m.cursor = c.ID
 	m.stopEdit()
 	m.pick = nil
+	read := m.readSoFar()
 	var save tea.Cmd
 	if was := m.conv.chat; was != nil {
 		m.keepDraft(was.ID, m.conv.topic, m.composer.Value())
@@ -87,12 +88,15 @@ func (m *Model) show(c *chat.Chat, topic *chat.Topic, at int) tea.Cmd {
 	m.conv.layout()
 	q := chat.HistoryQuery{}
 	cmd := m.compose()
+	if at == 0 {
+		q = m.startAtNew(topic)
+	}
 	if at != 0 {
 		m.conv.gap, m.conv.follow = true, false
 		q.Around = at
 		cmd = m.setFocus(onMessages)
 	}
-	return tea.Batch(save, cmd, m.history(q))
+	return tea.Batch(read, save, cmd, m.history(q), m.loadPins())
 }
 
 // jump opens the chat of a message and shows it there.
@@ -123,6 +127,7 @@ func (m *Model) toNewest() tea.Cmd {
 	}
 	m.open++ // answers about old messages don't matter any more
 	c.msgs, c.gap, c.loading, c.exhausted, c.follow = nil, false, false, false, true
+	c.landing, c.hasNew = false, false
 	c.layout()
 	return m.history(chat.HistoryQuery{})
 }
@@ -407,7 +412,8 @@ func linksIn(msg chat.Message) []string {
 func (m *Model) linkMenu(links []string) tea.Cmd {
 	var items []menuItem
 	for _, l := range links {
-		items = append(items, menuItem{label: l, run: func() tea.Cmd { return m.openLink(l) }})
+		// The label may be cut, so this alone doesn't show where it goes.
+		items = append(items, menuItem{label: l, run: func() tea.Cmd { return m.askLink(l) }})
 	}
 	return m.showMenu(tr("open a link"), "", append(items, menuItem{label: tr("cancel")})...)
 }

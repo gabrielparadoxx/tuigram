@@ -24,7 +24,7 @@ func (f *Folder) Has(c *Chat) bool {
 	switch {
 	case slices.Contains(f.Pinned, c.ID) || slices.Contains(f.Include, c.ID):
 		return true
-	case slices.Contains(f.Exclude, c.ID), f.NoMuted && c.Muted, f.NoRead && c.Unread == 0, f.NoArchived && c.Archived:
+	case slices.Contains(f.Exclude, c.ID), f.NoMuted && c.Muted, f.NoRead && !c.New(), f.NoArchived && c.Archived:
 		return false
 	}
 	switch c.Kind {

@@ -36,6 +36,7 @@ func (c *Client) dialog(ctx context.Context, d *tg.Dialog, last chat.Message) (c
 	out.Pinned, out.Archived = d.Pinned, d.FolderID == archive
 	out.Muted = c.isMuted(ctx, out.Kind, d.NotifySettings)
 	out.Unread, out.ReadOutbox, out.LastID = d.UnreadCount, d.ReadOutboxMaxID, d.TopMessage
+	out.ReadInbox, out.Marked = d.ReadInboxMaxID, d.UnreadMark
 	out.Mentions = d.UnreadMentionsCount
 	out.Last, out.Preview = last.Date, last.Preview(out.Kind)
 	out.Draft = draft(d.Draft)
@@ -172,7 +173,7 @@ func (c *Client) Topics(ctx context.Context, id int64) ([]chat.Topic, error) {
 			added++
 			top := last[t.TopMessage]
 			if !t.Hidden {
-				out = append(out, chat.Topic{ID: t.ID, Name: title(t.Title), Unread: t.UnreadCount, LastID: t.TopMessage,
+				out = append(out, chat.Topic{ID: t.ID, Name: title(t.Title), Unread: t.UnreadCount, LastID: t.TopMessage, ReadInbox: t.ReadInboxMaxID,
 					Closed: t.Closed, Pinned: t.Pinned, Preview: top.Preview(chat.Group)})
 			}
 			req.OffsetTopic, req.OffsetID, req.OffsetDate = t.ID, t.TopMessage, t.Date
@@ -189,30 +190,131 @@ func (c *Client) Topics(ctx context.Context, id int64) ([]chat.Topic, error) {
 
 // Searching.
 
-// Search finds messages, newest first. A chat of 0 searches everywhere.
-func (c *Client) Search(ctx context.Context, id int64, topic int, query string, before, limit int) ([]chat.Message, error) {
-	if chat.IsSecret(id) {
-		return c.secret.search(id, query, before, limit)
+// lookBack is how many pages of a chat we go through ourselves, for what the
+// server doesn't search for.
+const (
+	lookBack     = 20
+	lookBackPage = 100
+)
+
+var errTooFarBack = errors.New("nothing in 2000 messages, add a word or other dates")
+
+// Search finds messages, newest first.
+func (c *Client) Search(ctx context.Context, q chat.SearchQuery) ([]chat.Message, error) {
+	if chat.IsSecret(q.Chat) {
+		return c.secret.search(q)
 	}
-	var res tg.MessagesMessagesClass
-	var err error
-	if id == 0 {
-		res, err = c.api.MessagesSearchGlobal(ctx, &tg.MessagesSearchGlobalRequest{Q: query, Filter: &tg.InputMessagesFilterEmpty{},
-			OffsetPeer: &tg.InputPeerEmpty{}, Limit: limit})
-	} else {
-		var in tg.InputPeerClass
-		if in, err = c.input(id); err != nil {
-			return nil, err
+	var filter tg.MessagesFilterClass = &tg.InputMessagesFilterEmpty{}
+	if q.Kind != 0 {
+		filter = sharedFilters[q.Kind]
+	}
+	// The documentation says that both dates aren't included themselves. In
+	// case they are, the answer is looked at again.
+	since, until := unix(q.Since), unix(q.Until)
+	if since > 0 {
+		since--
+	}
+	check := chat.SearchQuery{Since: q.Since, Until: q.Until}
+	if q.Chat == 0 {
+		res, err := c.api.MessagesSearchGlobal(ctx, &tg.MessagesSearchGlobalRequest{Q: q.Text, Filter: filter, MinDate: since, MaxDate: until,
+			OffsetPeer: &tg.InputPeerEmpty{}, Limit: q.Limit})
+		if err != nil {
+			return nil, friendly(err)
 		}
-		res, err = c.api.MessagesSearch(ctx, &tg.MessagesSearchRequest{Peer: in, Q: query, TopMsgID: topic,
-			Filter: &tg.InputMessagesFilterEmpty{}, OffsetID: before, Limit: limit})
+		return c.matches(res, check), nil
 	}
+
+	in, err := c.input(q.Chat)
 	if err != nil {
-		return nil, friendly(err)
+		return nil, err
 	}
-	out := c.page(res)
+	req := &tg.MessagesSearchRequest{Peer: in, Q: q.Text, TopMsgID: q.Topic, Filter: filter, MinDate: since, MaxDate: until, OffsetID: q.Before, Limit: q.Limit}
+	if q.From != 0 {
+		switch in.(type) {
+		case *tg.InputPeerChannel, *tg.InputPeerChat:
+			from, err := c.input(q.From)
+			if err != nil {
+				return nil, err
+			}
+			req.SetFromID(from)
+		default:
+			check.From = q.From // between two people, only here
+		}
+	}
+	// Without anything to look for the server refuses, so we go through the
+	// messages ourselves.
+	_, asks := req.GetFromID()
+	asks = asks || q.Text != "" || q.Kind != 0
+	if asks && check.From == 0 {
+		res, err := c.api.MessagesSearch(ctx, req)
+		if err != nil {
+			return nil, friendly(err)
+		}
+		return c.matches(res, check), nil
+	}
+
+	var out []chat.Message
+	req.Limit = lookBackPage
+	started := until // only for the first page, then there is an ID
+	if q.Before != 0 {
+		started = 0
+	}
+	for page := range lookBack {
+		var res tg.MessagesMessagesClass
+		switch {
+		case asks:
+			res, err = c.api.MessagesSearch(ctx, req)
+		case q.Topic != 0:
+			res, err = c.api.MessagesGetReplies(ctx, &tg.MessagesGetRepliesRequest{Peer: in, MsgID: q.Topic, OffsetID: req.OffsetID, OffsetDate: started, Limit: lookBackPage})
+		default:
+			res, err = c.api.MessagesGetHistory(ctx, &tg.MessagesGetHistoryRequest{Peer: in, OffsetID: req.OffsetID, OffsetDate: started, Limit: lookBackPage})
+		}
+		if err != nil {
+			return nil, friendly(err)
+		}
+		out = append(out, c.matches(res, check)...)
+		last, date := oldest(res)
+		if last == 0 || last == req.OffsetID || date != 0 && date < since {
+			return out[:min(len(out), q.Limit)], nil // that was all
+		}
+		if len(out) >= q.Limit || len(out) > 0 && page >= 4 {
+			return out[:min(len(out), q.Limit)], nil
+		}
+		req.OffsetID, started = last, 0
+	}
+	return nil, errTooFarBack
+}
+
+func unix(t time.Time) int {
+	if t.IsZero() {
+		return 0
+	}
+	return int(max(1, t.Unix()))
+}
+
+// matches translates the messages which are really what was looked for, newest
+// first.
+func (c *Client) matches(res tg.MessagesMessagesClass, q chat.SearchQuery) []chat.Message {
+	out := slices.DeleteFunc(c.page(res), func(m chat.Message) bool { return !q.Matches(&m) })
 	slices.Reverse(out)
-	return out, nil
+	return out
+}
+
+// oldest is the last message of a page, or 0.
+func oldest(res tg.MessagesMessagesClass) (id, date int) {
+	page, ok := res.AsModified()
+	if !ok {
+		return 0, 0
+	}
+	for _, m := range page.GetMessages() {
+		if id == 0 || m.GetID() < id {
+			id = m.GetID()
+			if full, ok := m.AsNotEmpty(); ok {
+				date = full.GetDate()
+			}
+		}
+	}
+	return id, date
 }
 
 // FindChats looks for people, groups and channels by name.

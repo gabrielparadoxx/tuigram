@@ -28,9 +28,15 @@ import (
 	"tuigram/internal/ui"
 )
 
+// An api_id and api_hash can be built in with
+// -ldflags "-X main.apiID=… -X main.apiHash=…". They're empty in our packages, so that
+// everyone uses their own.
+var apiID, apiHash string
+
 type config struct {
-	APIID   int    `toml:"api_id"`
-	APIHash string `toml:"api_hash"`
+	// APIID and APIHash are only those of the user, see api.
+	APIID   int    `toml:"api_id,omitzero"`
+	APIHash string `toml:"api_hash,omitempty"`
 	// SaveTo is the folder for saved files, empty for the downloads folder.
 	SaveTo string `toml:"save_to,omitempty"`
 	// CacheMB is the size of the cache. 0 turns it off.
@@ -47,6 +53,8 @@ type config struct {
 	Accent string `toml:"accent,omitempty"`
 	// Language is a code like fr, empty for that of the system.
 	Language string `toml:"language,omitempty"`
+	// RightToLeft is auto, full, words or off.
+	RightToLeft string `toml:"right_to_left,omitempty"`
 	// SyncDrafts is off to keep unsent texts here.
 	SyncDrafts *bool `toml:"sync_drafts,omitempty"`
 	// Proxy is an address as telegram.ParseProxy reads it. Without it the
@@ -56,6 +64,16 @@ type config struct {
 	Keys map[string]string `toml:"keys,omitempty"`
 }
 
+// api is what to introduce ourselves to Telegram with: the user's own details, or
+// those built in. ok is false without any.
+func (c config) api() (id int, hash string, ok bool) {
+	if c.APIID != 0 && c.APIHash != "" {
+		return c.APIID, c.APIHash, true
+	}
+	id, err := strconv.Atoi(apiID)
+	return id, apiHash, err == nil && id > 0 && apiHash != ""
+}
+
 func main() {
 	useDemo := flag.Bool("demo", false, "try the interface with made-up chats")
 	logout := flag.Bool("logout", false, "log out, and delete the session, the secret chats and the cached media")
@@ -63,8 +81,13 @@ func main() {
 	plain := flag.Bool("plain-icons", false, "for terminals without Nerd Font icons")
 	daemon := flag.Bool("background", false, "show notifications without a window")
 	halt := flag.Bool("stop", false, "stop the part in the background")
+	version := flag.Bool("version", false, "show the version")
 	at := flag.String("open", "", "open a message, as chat:message")
 	flag.Parse()
+	if *version {
+		fmt.Println("tuigram", telegram.Version)
+		return
+	}
 	if *plain {
 		ui.PlainIcons()
 	}
@@ -153,14 +176,15 @@ func run(ctx context.Context, logout bool, images tea.ImageProtocol, start notif
 	if err != nil {
 		return fmt.Errorf("the keys in %s: %w", confPath, err)
 	}
-	client := telegram.New(conf.APIID, conf.APIHash, session, route)
+	id, hash, _ := conf.api()
+	client := telegram.New(id, hash, session, route)
 	client.UseSecrets(secretDir(dataDir), secretKey, false)
 
 	cacheDir, err := os.UserCacheDir()
 	if err != nil {
 		return err
 	}
-	settings := ui.Settings{SaveDir: conf.SaveTo, CacheMB: ui.DefaultCacheMB, MemoryMB: ui.DefaultMemoryMB, Notify: conf.Notifications, Background: conf.Background, Previews: conf.LinkPreviews, Accent: conf.Accent, Language: conf.Language, LocalDrafts: conf.SyncDrafts != nil && !*conf.SyncDrafts}
+	settings := ui.Settings{SaveDir: conf.SaveTo, CacheMB: ui.DefaultCacheMB, MemoryMB: ui.DefaultMemoryMB, Notify: conf.Notifications, Background: conf.Background, Previews: conf.LinkPreviews, Accent: conf.Accent, Language: conf.Language, RightToLeft: conf.RightToLeft, LocalDrafts: conf.SyncDrafts != nil && !*conf.SyncDrafts}
 	if conf.CacheMB != nil {
 		settings.CacheMB = max(0, *conf.CacheMB)
 	}
@@ -206,7 +230,7 @@ func run(ctx context.Context, logout bool, images tea.ImageProtocol, start notif
 		opts.QuitAll = func() { stay = false }
 	}
 	opts.Save = func(s ui.Settings) error {
-		conf.SaveTo, conf.CacheMB, conf.MemoryMB, conf.Notifications, conf.Background, conf.LinkPreviews, conf.Accent, conf.Language = s.SaveDir, &s.CacheMB, &s.MemoryMB, s.Notify, s.Background, s.Previews, s.Accent, s.Language
+		conf.SaveTo, conf.CacheMB, conf.MemoryMB, conf.Notifications, conf.Background, conf.LinkPreviews, conf.Accent, conf.Language, conf.RightToLeft = s.SaveDir, &s.CacheMB, &s.MemoryMB, s.Notify, s.Background, s.Previews, s.Accent, s.Language, s.RightToLeft
 		conf.SyncDrafts = nil
 		if s.LocalDrafts {
 			conf.SyncDrafts = new(bool)
@@ -214,6 +238,9 @@ func run(ctx context.Context, logout bool, images tea.ImageProtocol, start notif
 		return saveConfig(confPath, conf)
 	}
 
+	if _, err := os.Stat(session); errors.Is(err, os.ErrNotExist) {
+		in.Say("tuigram is an unofficial app. It uses the Telegram API and is part of the Telegram ecosystem.") // Telegram's rules ask for this
+	}
 	if route != nil {
 		fmt.Println(lang.T("Connecting to Telegram through your proxy… (ctrl+c to stop)"))
 	} else {
@@ -281,7 +308,7 @@ func loadConfig(ctx context.Context, path string, in *prompter) (c config, isNew
 		return c, false, fmt.Errorf("the language in %s has to be one of %s", path, lang.Codes())
 	}
 	lang.Use(c.Language)
-	if c.APIID != 0 && c.APIHash != "" {
+	if _, _, ok := c.api(); ok {
 		return c, false, nil
 	}
 	in.Say("First, tuigram needs your own api_id and api_hash.\nGet them at https://my.telegram.org under \"API development tools\".\n")

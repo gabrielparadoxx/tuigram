@@ -468,14 +468,14 @@ func (m *Model) assistBox(width int) []string {
 	}
 	m.statusZones(m.conv.height+2, status)
 	if len(a.items) == 0 {
-		line := sDim.Render(tr("nothing found"))
+		line := sDim.Render(shown(tr("nothing found")))
 		switch {
 		case a.err != nil:
-			line = sRed.Render(cut(chat.CleanLine(tr(a.err.Error())), width-4))
+			line = sRed.Render(fit(chat.CleanLine(tr(a.err.Error())), width-4))
 		case a.loading:
-			line = sDim.Render(tr("searching…"))
+			line = sDim.Render(shown(tr("searching…")))
 		case a.query == "":
-			line = sDim.Render(tr("write what to search for"))
+			line = sDim.Render(shown(tr("write what to search for")))
 		}
 		return box([]string{line}, title, status, width, height, cLine)
 	}
@@ -492,10 +492,13 @@ func (m *Model) assistBox(width int) []string {
 	for i := a.top; i < min(len(a.items), a.top+visible); i++ {
 		it := a.items[i]
 		m.zone(m.sidebarWidth()+1, m.conv.height+3+len(rows), width-2, func() tea.Cmd { return m.takeAssist(i) })
+		room := width - 4
+		name := fitIn(&room, it.name)
+		about := fit(it.about, room-2)
 		if i == a.cursor {
-			rows = append(rows, sText.Background(cRow).Bold(true).Render(pad(it.name+"  "+it.about, width-4)))
+			rows = append(rows, sText.Background(cRow).Bold(true).Render(pad(name+"  "+about, width-4)))
 		} else {
-			rows = append(rows, cut(sAccent.Render(it.name)+"  "+sDim.Render(it.about), width-4))
+			rows = append(rows, cut(sAccent.Render(name)+"  "+sDim.Render(about), width-4))
 		}
 	}
 	return box(rows, title, status, width, height, cLine)

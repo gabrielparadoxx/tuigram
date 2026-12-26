@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"tuigram/internal/chat"
+	"tuigram/internal/rtl"
 )
 
 const (
@@ -129,7 +130,7 @@ func (m *Model) View() tea.View {
 		return tea.NewView("")
 	}
 	if m.width < minWidth || m.height < minHeight {
-		v := tea.NewView(cut(tr("window too small"), m.width))
+		v := tea.NewView(fit(tr("window too small"), m.width))
 		v.AltScreen = true
 		v.ReportFocus = true
 		return v
@@ -172,7 +173,7 @@ func (m *Model) View() tea.View {
 func (m *Model) windowTitle() string {
 	unread := 0
 	for _, c := range m.chats {
-		if c.Unread > 0 && !c.Muted {
+		if c.New() && !c.Muted {
 			unread++
 		}
 	}
@@ -223,24 +224,24 @@ func (m *Model) sidebar(width int) []string {
 
 	arrow, current := "▾ ", ""
 	if m.hideFolders {
-		arrow, current = "▸ ", " · "+m.folders[m.folder].label()
+		arrow, current = "▸ ", " · "+fit(m.folders[m.folder].label(), w-14-ansi.StringWidth(tr("folders")))
 	}
 	m.zone(0, 0, w-3, func() tea.Cmd { m.toggleFolders(); return nil })
 	m.zone(w-3, 0, 3, m.toggleSidebar)
 	m.zone(w-7, 0, 4, m.settingsMenu)
-	add(between(" "+sAccent.Render(arrow)+sHeading.Render(tr("folders"))+sDim.Render(current), sAccent.Render(icons.settings+"   «"), w-1))
-	shown := m.folderRows()
+	add(between(" "+sAccent.Render(arrow)+sHeading.Render(shown(tr("folders")))+sDim.Render(current), sAccent.Render(icons.settings+"   «"), w-1))
+	fits := m.folderRows()
 	for i, f := range m.folders {
-		if m.hideFolders || i == shown {
+		if m.hideFolders || i == fits {
 			break
 		}
-		if i == shown-1 && shown < len(m.folders) { // no room for all
+		if i == fits-1 && fits < len(m.folders) { // no room for all
 			m.zone(0, len(rows), w, m.folderMenu)
-			more := " " + sDim.Render(trf("… %d more", len(m.folders)-i))
+			more := " " + sDim.Render(shown(trf("… %d more", len(m.folders)-i)))
 			if m.folder >= i {
-				more = " " + sAccent.Render("●") + " " + sText.Bold(true).Render(m.folders[m.folder].label())
+				more = " " + sAccent.Render("●") + " " + sText.Bold(true).Render(fit(m.folders[m.folder].label(), w-8-ansi.StringWidth(tr("all"))))
 			}
-			add(between(more, sLine.Render(m.opts.Keys.label("F", false)+" "+tr("all")), w-1))
+			add(between(more, sLine.Render(m.opts.Keys.label("F", false)+" "+shown(tr("all"))), w-1))
 			break
 		}
 		m.zone(0, len(rows), w, func() tea.Cmd {
@@ -256,14 +257,14 @@ func (m *Model) sidebar(width int) []string {
 		if unread > 0 {
 			count = sDim.Render(fmt.Sprint(unread))
 		}
-		add(between(" "+mark+" "+style.Render(f.label()), count, w-1))
+		add(between(" "+mark+" "+style.Render(fit(f.label(), w-5-ansi.StringWidth(count))), count, w-1))
 	}
 	add("")
 	m.zone(0, len(rows), w, func() tea.Cmd { m.uncover(); return m.setFocus(onSearch) })
 	if m.focus == onSearch || m.search.Value() != "" {
 		add(" " + m.search.View())
 	} else {
-		add(between(" "+sHeading.Render(tr("chats")), sLine.Render(tr("/ find")), w-1))
+		add(between(" "+sHeading.Render(shown(tr("chats"))), sLine.Render(shown(tr("/ find"))), w-1))
 	}
 
 	l := m.listed()
@@ -273,13 +274,13 @@ func (m *Model) sidebar(width int) []string {
 			key = "enter"
 		}
 		m.zone(0, len(rows), w, m.lookFurther)
-		add(" " + sAccent.Render(key) + sDim.Render(tr(": look on Telegram")))
+		add(" " + sAccent.Render(key) + sDim.Render(shownAfter(tr(": look on Telegram"))))
 	}
 	switch {
 	case !m.chatsLoaded:
-		add(" " + sDim.Render(tr("loading…")))
+		add(" " + sDim.Render(shown(tr("loading…"))))
 	case len(l) == 0 && m.search.Value() == "":
-		add(" " + sDim.Render(tr("nothing here")))
+		add(" " + sDim.Render(shown(tr("nothing here"))))
 	}
 	m.bar(scrollbar{tr("chats"), width - 1, m.listTopRow(), m.listRows() * chatRowHeight, len(l), m.listRows(), m.listTop, func(top int) tea.Cmd {
 		m.listTop = top
@@ -312,13 +313,17 @@ func (m *Model) chatRow(c *chat.Chat, w int) []string {
 	}
 
 	name, count := on(sSubtext), ""
-	if c.Unread > 0 {
+	if c.New() {
 		color := sYellow
 		if c.Muted {
 			color = sDim
 		}
 		name = on(sText).Bold(true)
-		count = on(color).Bold(true).Render(fmt.Sprint(c.Unread))
+		label := "●"
+		if c.Unread > 0 {
+			label = fmt.Sprint(c.Unread)
+		}
+		count = on(color).Bold(true).Render(label)
 	}
 	if c.Mentions > 0 {
 		badge := on(sAccent).Bold(true).Render("@")
@@ -330,7 +335,7 @@ func (m *Model) chatRow(c *chat.Chat, w int) []string {
 	if c == m.conv.chat {
 		name = on(sAccent).Bold(true)
 	}
-	when := shortTime(c.Last, time.Now())
+	when := shown(shortTime(c.Last, time.Now()))
 	if m.pinnedHere(c) {
 		when = strings.TrimSpace("⌃ " + when)
 	}
@@ -344,7 +349,7 @@ func (m *Model) chatRow(c *chat.Chat, w int) []string {
 		gap := max(0, w-1-ansi.StringWidth(left)-ansi.StringWidth(right))
 		return left + space.Render(strings.Repeat(" ", gap)) + right + space.Render(" ")
 	}
-	title := cut(prefix+c.Name, w-8-ansi.StringWidth(when))
+	title := prefix + fit(c.Name, w-8-ansi.StringWidth(when)-ansi.StringWidth(prefix))
 	preview, previewStyle := cut(strings.ReplaceAll(c.Preview, "\n", " "), w-8-ansi.StringWidth(count)), on(sDim)
 	if d := strings.Join(strings.Fields(m.drafts[c.ID]), " "); d != "" && c != m.conv.chat {
 		preview = cut(trf("draft: %s", d), w-8-ansi.StringWidth(count))
@@ -361,12 +366,24 @@ func (m *Model) chatRow(c *chat.Chat, w int) []string {
 	}
 	return []string{
 		fill(space.Render(" ")+top+space.Render(" ")+name.Render(title), on(sDim).Render(when)),
-		fill(space.Render(" ")+bottom+space.Render(" ")+previewStyle.Render(preview), count),
+		fill(space.Render(" ")+bottom+space.Render(" ")+previewStyle.Render(shownAs(preview)), count),
 	}
 }
 
 // initials returns up to two letters, centered in four cells.
 func initials(name string) string {
+	letters := firstLetters(name)
+	if w := ansi.StringWidth(letters); w == 0 || w > 4 {
+		letters = "#"
+	}
+	if direction != rtl.Off && rtl.Has(letters) {
+		first, n := utf8.DecodeRuneInString(letters)
+		letters = shown(string(first) + "\u200c" + letters[n:]) // not joined
+	}
+	return pad(strings.Repeat(" ", (4-ansi.StringWidth(letters))/2)+letters, 4)
+}
+
+func firstLetters(name string) string {
 	letters := ""
 	for _, word := range strings.Fields(name) {
 		r, _ := utf8.DecodeRuneInString(word)
@@ -377,10 +394,7 @@ func initials(name string) string {
 			break
 		}
 	}
-	if w := ansi.StringWidth(letters); w == 0 || w > 4 {
-		letters = "#"
-	}
-	return pad(strings.Repeat(" ", (4-ansi.StringWidth(letters))/2)+letters, 4)
+	return letters
 }
 
 // between puts text at both ends of a row.
@@ -422,7 +436,7 @@ func (m *Model) pane(width int) []string {
 		}
 		m.closeZone(width, func() tea.Cmd { m.viewer = nil; return nil })
 		rows := make([]string, max(0, total/2-1))
-		rows = append(rows, center(sDim.Render(msg), width-4))
+		rows = append(rows, center(sDim.Render(shown(msg)), width-4))
 		title := v.Sender
 		if m.inAlbum() {
 			title = strings.TrimSuffix(m.profile.data.Name+" · "+m.profile.albumLabel(), " · ")
@@ -455,7 +469,7 @@ func (m *Model) pane(width int) []string {
 	if c == nil {
 		rows := make([]string, max(0, (total-2)/2-2))
 		m.zone(m.sidebarWidth()+1, len(rows)+4, width-2, m.openHelp)
-		for _, l := range []string{sAccent.Bold(true).Render("tuigram"), "", sDim.Render(tr("pick a chat and press enter")), sDim.Render(tr("? shows all keys"))} {
+		for _, l := range []string{sAccent.Bold(true).Render("tuigram"), "", sDim.Render(shown(tr("pick a chat and press enter"))), sDim.Render(shown(tr("? shows all keys")))} {
 			rows = append(rows, center(l, width-4))
 		}
 		return box(rows, "", "", width, total, cLine)
@@ -482,7 +496,7 @@ func (m *Model) pane(width int) []string {
 	}
 	body := m.conv.view()
 	if len(m.conv.msgs) == 0 && !m.conv.loading {
-		body[len(body)-1] = center(sDim.Render(tr("no messages yet")), m.conv.width)
+		body[len(body)-1] = center(sDim.Render(shown(tr("no messages yet"))), m.conv.width)
 	}
 	// The top border has the sidebar button and the name, which opens the
 	// profile or the members.
@@ -520,14 +534,18 @@ func (m *Model) pane(width int) []string {
 	if c.Mentions > 0 && m.conv.back == nil {
 		label := fmt.Sprintf("@%d", c.Mentions)
 		status = strings.TrimSuffix(label+" · "+status, " · ")
-		shown := ansi.StringWidth(cut(status, (width-2)/2))
-		m.zone(side+width-3-shown, 0, ansi.StringWidth(label), func() tea.Cmd { return m.nextMention(c.ID) })
+		w := ansi.StringWidth(cut(status, (width-2)/2))
+		m.zone(side+width-3-w, 0, ansi.StringWidth(label), func() tea.Cmd { return m.nextMention(c.ID) })
 	}
 	blank := max(0, m.conv.height-len(m.conv.lines))
 	for _, s := range m.conv.spots {
 		if y := blank + s.line - m.conv.offset; y >= 0 && y < m.conv.height && s.w > 0 {
 			m.zone(side+2+s.col, 1+y, s.w, func() tea.Cmd { return m.act(s) })
 		}
+	}
+	if m.conv.barRows() > 0 {
+		body[0] = m.pinBar()
+		m.zone(side+2, 1, m.conv.width, m.showPins)
 	}
 	out := frame(body, icons.menu+" "+name, status, width, m.conv.height+2, border)
 	if m.pick != nil {
@@ -542,8 +560,8 @@ func (m *Model) pane(width int) []string {
 		border = cAccent
 	}
 	if r := m.record; r != nil {
-		start := sRed.Render(trf("%s recording ", icons.mic)) + sText.Render(pad(clock(int(time.Since(r.rec.Started).Seconds())), 8))
-		send, stop := trf("%s send", icons.send), trf("%s cancel", icons.cancel)
+		start := sRed.Render(shown(trf("%s recording ", icons.mic))) + sText.Render(pad(clock(int(time.Since(r.rec.Started).Seconds())), 8))
+		send, stop := shown(trf("%s send", icons.send)), shown(trf("%s cancel", icons.cancel))
 		line := start + sAccent.Render(send) + "    " + sDim.Render(stop)
 		at := side + 2 + ansi.StringWidth(start)
 		m.zone(at, len(out)+1, ansi.StringWidth(send), func() tea.Cmd { return m.keyRecording(tea.KeyPressMsg{Code: tea.KeyEnter}) })
@@ -556,10 +574,10 @@ func (m *Model) pane(width int) []string {
 	}
 	var input []string
 	if m.editing != 0 {
-		input = append(input, sAccent.Render(trf("%s editing", icons.edit))+sDim.Render(tr("  esc cancels")))
+		input = append(input, sAccent.Render(shown(trf("%s editing", icons.edit)))+sDim.Render(shownAfter(tr("  esc cancels"))))
 	}
 	if files, ok := m.attached(); ok {
-		input = append(input, sAccent.Render("+ ")+sSubtext.Render(cut(uploadNames(files), width-7-ansi.StringWidth(tr("esc removes"))))+sDim.Render(tr("  esc removes")))
+		input = append(input, sAccent.Render("+ ")+sSubtext.Render(fit(uploadNames(files), width-7-ansi.StringWidth(tr("esc removes"))))+sDim.Render(shownAfter(tr("  esc removes"))))
 	}
 	if m.replyTo != 0 {
 		quote := tr("a message")
@@ -570,7 +588,7 @@ func (m *Model) pane(width int) []string {
 			}
 		}
 		room := width - 8 - ansi.StringWidth(tr("esc cancels"))
-		input = append(input, sAccent.Render("↳ ")+sSubtext.Render(pad(cut(trf("replying to %s", quote), room), room))+sDim.Render(tr("  esc cancels")))
+		input = append(input, sAccent.Render("↳ ")+sSubtext.Render(pad(shownAs(cut(trf("replying to %s", quote), room)), room))+sDim.Render(shownAfter(tr("  esc cancels"))))
 	}
 	if c.CanSend {
 		m.composer.Placeholder = tr("write a message")
@@ -594,6 +612,9 @@ func (m *Model) pane(width int) []string {
 	}
 	if m.pasting == c.ID {
 		m.composer.Placeholder = tr("getting the picture…")
+	}
+	if s := m.composer.Placeholder; rtl.Has(s) {
+		m.composer.Placeholder = fit(s, m.composer.Width())
 	}
 	// The notes about esc do their own thing, whatever esc would undo first.
 	note := len(out) + 1
@@ -648,10 +669,10 @@ func box(rows []string, title, status string, width, height int, border color.Co
 	inner := width - 2
 	top := ""
 	if status != "" {
-		status = " " + cut(status, inner/2) + " "
+		status = " " + shownParts(cut(status, inner/2)) + " "
 	}
 	if title != "" {
-		title = " " + cut(title, inner-ansi.StringWidth(status)-5) + " "
+		title = " " + shownTitle(cut(title, inner-ansi.StringWidth(status)-5)) + " "
 		top = line.Render("─") + sText.Bold(true).Render(title)
 	}
 	dashes := max(0, inner-ansi.StringWidth(top)-ansi.StringWidth(status)-1)
@@ -672,7 +693,7 @@ func rails(rows []string, title, status string, width, height int, border color.
 	inner := width - 2
 	top := ""
 	if title != "" || status != "" {
-		top = between(" "+sText.Bold(true).Render(cut(title, inner/2)), sDim.Render(cut(status, inner/2-1))+" ", width)
+		top = between(" "+sText.Bold(true).Render(shownTitle(cut(title, inner/2))), sDim.Render(shownParts(cut(status, inner/2-1)))+" ", width)
 	}
 	out := []string{pad(top, width)}
 	for i := range height - 2 {
@@ -693,13 +714,17 @@ func (m *Model) helpText() []string {
 	}{
 		{"anywhere", [][2]string{{"ctrl+k", "jump to a chat"}, {"tab", "next area"}, {",", "settings: color, cache, notifications"}, {"P", "my profile"}, {"ctrl+b", "show or hide the sidebar"}, {"alt+d", "decline a call; answer it on your phone"}, {"ctrl+q", "quit"}}},
 		{"while a sound plays, anywhere", [][2]string{{"click the song, tab", "the player gets the keys (click again to leave): ←→ songs, , . 5 s, ↑↓ volume"}, {"alt+p", "pause or go on"}, {"alt+[ alt+]", "previous, next song"}, {"alt+, alt+.", "back, ahead 5 s; or click on the bar"}, {"alt+s", "speed"}, {"alt+- alt+=", "volume (or scroll on the player)"}, {"alt+x", "stop"}}},
-		{"sidebar", [][2]string{{"j k", "move"}, {"enter", "open"}, {"p", "profile; also to clear, delete, leave"}, {"/", "find"}, {"1-9 F", "switch folder, pick one from a list"}, {"n", "new chat, group or channel; open a link"}, {"M A", "mute, archive"}, {"@", "next message which mentions you"}, {"ctrl+f", "search all messages"}, {"u", "members of a group"}, {"b f", "hide the sidebar, the folders"}}},
-		{"messages", [][2]string{{"j k", "pick a message"}, {"drag on text", "copy it, or reply to that part"}, {"click on code", "copy it"}, {"o enter", "open a photo, video, sound, link, poll or button"}, {"w", "in a video: open it in a window"}, {"space [ ] x", "pause, skip 5 s, stop"}, {"m", "menu: pin, delete, moderate…"}, {"+", "react, or click on a reaction"}, {"@", "next message which mentions or answers you, or click on @"}, {"S", "who has seen your message, or click on ✓✓"}, {"f", "forward"}, {"v", "mark several to forward or delete"}, {"/ ctrl+f", "search this chat"}, {"t", "topics of a forum"}, {"c", "comments on a channel post"}, {"r y e d", "reply, copy, edit, delete"}, {"u", "members, admins and group settings"}, {"a", "stop or play GIFs"}, {"p", "profile of the chat, with shared photos, videos, files, links… (sender: m)"}, {"s", "save the file"}, {"g G", "oldest loaded, newest"}, {"ctrl+u ctrl+d", "scroll"}, {"i", "write"}, {"esc", "back to the sidebar"}, {"ctrl+r", "reload"}}},
+		{"sidebar", [][2]string{{"j k", "move"}, {"enter", "open"}, {"p", "profile; also to clear, delete, leave"}, {"/", "find"}, {"1-9 F", "switch folder, pick one from a list"}, {"n", "new chat, group or channel; open a link"}, {"M A", "mute, archive"}, {"T R", "pin to the top, mark as read or unread"}, {"@", "next message which mentions you"}, {"ctrl+f", "search all messages"}, {"u", "members of a group"}, {"b f", "hide the sidebar, the folders"}}},
+		{"messages", [][2]string{{"j k", "pick a message"}, {"drag on text", "copy it, or reply to that part"}, {"click on code", "copy it"}, {"o enter", "open a photo, video, sound, link, poll or button"}, {"w", "in a video: open it in a window"}, {"space [ ] x", "pause, skip 5 s, stop"}, {"m", "menu: pin, delete, moderate…"}, {"+", "react, or click on a reaction"}, {"@", "next message which mentions or answers you, or click on @"}, {"S", "who has seen your message, or click on ✓✓"}, {"f", "forward"}, {"v", "mark several to forward or delete"}, {"/ ctrl+f", "search this chat"}, {"from: has:", "there: who wrote it, or what is in it: photo, link, file…"}, {"after: before:", "there: since a day, until the day before one"}, {"t", "topics of a forum"}, {"T", "pinned messages, or click on the bar"}, {"c", "comments on a channel post"}, {"r y e d", "reply, copy, edit, delete"}, {"u", "members, admins and group settings"}, {"a", "stop or play GIFs"}, {"p", "profile of the chat, with shared photos, videos, files, links… (sender: m)"}, {"s", "save the file"}, {"g G", "oldest loaded, newest"}, {"ctrl+u ctrl+d", "scroll"}, {"i", "write"}, {"esc", "back to the sidebar"}, {"ctrl+r", "reload"}}},
 		{"writing", [][2]string{{"enter", "send"}, {"shift+enter", "new line (or ctrl+j)"}, {"drag, shift+←→", "select, which copies"}, {"ctrl+o", "attach a file, twice to browse"}, {"** __ ~~ ` ||", "around words: bold, italic, struck, code, hidden"}, {"[text](link)", "a link"}, {"/", "commands of a bot"}, {"@", "mention someone"}, {"@pic cats", "search with a bot: pic, gif, vid, wiki…"}, {"ctrl+t", "send later or quietly, polls"}, {"ctrl+t", "in a secret chat: its key, timer and end"}, {"ctrl+e ctrl+s", "emojis and GIFs, stickers"}, {"ctrl+p", "there: add or remove packs"}, {"ctrl+t", "there: favorite, show the pack"}, {"type, ctrl+a", "there: search all GIFs and stickers; save a GIF, add a pack"}, {"ctrl+v", "attach a copied picture"}, {"ctrl+r", "record a voice message"}, {"esc", "undo, then leave"}}},
 	} {
-		rows = append(rows, sHeading.Render(tr(s.title)))
+		rows = append(rows, sHeading.Render(shown(tr(s.title))))
 		for _, k := range s.keys {
-			rows = append(rows, "  "+pad(sAccent.Render(m.opts.Keys.label(tr(k[0]), s.title == "writing")), 15)+sSubtext.Render(tr(k[1])))
+			what := tr(k[1])
+			if rtl.Has(what) {
+				what = fit(what, m.width-m.sidebarWidth()-4-17)
+			}
+			rows = append(rows, "  "+pad(sAccent.Render(fit(m.opts.Keys.label(tr(k[0]), s.title == "writing"), 15)), 15)+sSubtext.Render(what))
 		}
 		rows = append(rows, "")
 	}
@@ -713,23 +738,23 @@ func (m *Model) openHelp() tea.Cmd {
 
 // hints is the bottom row. A click on a key there is the same as pressing it.
 func (m *Model) hints() string {
-	right := sGreen.Render("● ") + sDim.Render(tr("online")+" ")
+	right := sGreen.Render("● ") + sDim.Render(shown(tr("online"))+" ")
 	if !m.online {
-		right = sRed.Render("● ") + sDim.Render(tr("connecting…")+" ")
+		right = sRed.Render("● ") + sDim.Render(shown(tr("connecting…"))+" ")
 	}
 	if p := m.play; p != nil && m.playerRows() == 0 {
 		icon := icons.play + " "
 		if p.state.Paused {
 			icon = icons.pause + " "
 		}
-		right = sAccent.Render(icon) + sSubtext.Render(cut(p.name, 18)) + " " + sDim.Render(clock(int(p.state.Pos))+" ") + right
+		right = sAccent.Render(icon) + sSubtext.Render(fit(p.name, 18)) + " " + sDim.Render(clock(int(p.state.Pos))+" ") + right
 	}
 	if m.notice != "" {
 		style := sYellow
 		if m.noticeIsErr {
 			style = sRed
 		}
-		return pad(between(" "+style.Render(m.notice), right, m.width), m.width)
+		return pad(between(" "+style.Render(shownAs(cut(m.notice, m.width-ansi.StringWidth(right)-2))), right, m.width), m.width)
 	}
 	var keys []string
 	switch {
@@ -791,9 +816,9 @@ func (m *Model) hints() string {
 	var b strings.Builder
 	x, limit := 0, m.width-ansi.StringWidth(right)-1
 	for i := 0; i < len(keys); i += 2 {
-		label, text := m.opts.Keys.label(keys[i], m.isTyping()), tr(keys[i+1])
+		label, text := m.opts.Keys.label(keys[i], m.isTyping()), shown(tr(keys[i+1]))
 		if label == "type" {
-			label = tr(label)
+			label = shown(tr(label))
 		}
 		m.hintZones(x+1, m.height-1, keys[i], label, text, limit)
 		x += ansi.StringWidth(label) + ansi.StringWidth(text) + 3

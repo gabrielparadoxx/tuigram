@@ -65,6 +65,10 @@ type Chat struct {
 	Muted    bool
 	CanSend  bool
 	Unread   int
+	// Marked is set for chats marked as unread by hand.
+	Marked bool
+	// ReadInbox is the newest message we have read.
+	ReadInbox int
 	// Mentions is how many messages mention or answer us and weren't seen.
 	Mentions int
 	// ReadOutbox is the newest of our messages the other side has read.
@@ -91,6 +95,9 @@ type Chat struct {
 	// Secret is set for chats which are encrypted from end to end.
 	Secret *Secret
 }
+
+// New reports whether a chat has something unread, or was marked so.
+func (c *Chat) New() bool { return c.Unread > 0 || c.Marked }
 
 // SecretState is how far a secret chat got.
 type SecretState int
@@ -322,7 +329,19 @@ type (
 	}
 	ReadInbox struct {
 		ChatID int64
+		MaxID  int
 		Unread int
+	}
+	// MarkChanged says that a chat was marked as unread by hand, or no longer is.
+	MarkChanged struct {
+		ChatID int64
+		Marked bool
+	}
+	// PinsChanged says that messages were pinned or unpinned.
+	PinsChanged struct {
+		ChatID int64
+		IDs    []int
+		Pinned bool
 	}
 	ReadOutbox struct {
 		ChatID int64
@@ -396,6 +415,8 @@ func (DraftChanged) event()     {}
 func (ReactionsChanged) event() {}
 func (Notice) event()           {}
 func (MentionsRead) event()     {}
+func (MarkChanged) event()      {}
+func (PinsChanged) event()      {}
 
 // RingTime is how long a call rings at most.
 const RingTime = 90 * time.Second
@@ -418,9 +439,9 @@ type Backend interface {
 	SaveDraft(ctx context.Context, chatID int64, text string, ents []Entity) error
 	// History returns messages, oldest first.
 	History(ctx context.Context, q HistoryQuery) ([]Message, error)
-	// Search finds messages, newest first. A chat of 0 searches everywhere,
-	// but only returns the first page.
-	Search(ctx context.Context, chatID int64, topic int, query string, before, limit int) ([]Message, error)
+	// Search finds messages, newest first. Fewer than the limit doesn't mean
+	// that there are no more.
+	Search(ctx context.Context, q SearchQuery) ([]Message, error)
 
 	Send(ctx context.Context, to Target, text string, ents []Entity) (Message, error)
 	// SendFiles sends one or more files together. The caption is for the first.
@@ -462,6 +483,10 @@ type Backend interface {
 	// Mute turns notifications off until a time, or on with a zero time.
 	Mute(ctx context.Context, chatID int64, until time.Time) error
 	Archive(ctx context.Context, chatID int64, on bool) error
+	// PinChat keeps a chat at the top of the list, or no longer.
+	PinChat(ctx context.Context, chatID int64, on bool) error
+	// MarkUnread marks a chat as unread by hand, or takes the mark away.
+	MarkUnread(ctx context.Context, chatID int64, on bool) error
 	Topics(ctx context.Context, chatID int64) ([]Topic, error)
 
 	// FindChats looks for people, groups and channels by name.
@@ -557,6 +582,8 @@ type Backend interface {
 	// Delete removes messages for us, or for everyone.
 	Delete(ctx context.Context, chatID int64, ids []int, everyone bool) error
 	Pin(ctx context.Context, chatID int64, id int, pin bool) error
+	// Pinned returns the pinned messages of a chat or a topic, newest first.
+	Pinned(ctx context.Context, chatID int64, topic, limit int) ([]Message, error)
 	// Reactions returns those which are allowed in a chat, none if they are off.
 	Reactions(ctx context.Context, chatID int64) ([]ReactionChoice, error)
 	// React changes our reaction to a message. An empty one removes it.

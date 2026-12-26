@@ -289,10 +289,10 @@ func (m *Model) placedBelow() []placement {
 		return out
 	}
 	blank := max(0, c.height-len(c.lines))
-	clip := image.Rect(side+2, 1, side+2+c.width, 1+c.height)
+	clip := image.Rect(side+2, 1+c.barRows(), side+2+c.width, 1+c.height)
 	for _, f := range c.faces {
 		y := f.line - c.offset
-		if y < 0 || y >= c.height {
+		if y < c.barRows() || y >= c.height {
 			continue
 		}
 		who, photo := f.who, f.photo
@@ -302,7 +302,7 @@ func (m *Model) placedBelow() []placement {
 	}
 	for _, p := range c.pics {
 		y := p.line - c.offset
-		if y+p.rows <= 0 || y >= c.height {
+		if y+p.rows <= c.barRows() || y >= c.height {
 			continue
 		}
 		i, ok := c.find(p.id)

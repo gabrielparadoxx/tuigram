@@ -266,26 +266,33 @@ func (m *Model) profileSize() (cols, rows int) {
 func (m *Model) profilePane(width, height int) []string {
 	p := m.profile
 	d := p.data
+	left, photoRows := 0, 0
+	if d.PhotoID != 0 {
+		left, photoRows = m.profileSize()
+		left += 2
+	}
+	textWidth := width - 4 - left
+
 	var rows []string
 	add := func(label, value string) {
 		if value == "" {
 			return
 		}
 		if label != "" {
-			label = sDim.Render(pad(label, 10))
+			label = sDim.Render(pad(fit(label, 10), 10))
 		}
-		rows = append(rows, label+sText.Render(value))
+		rows = append(rows, label+sText.Render(fit(value, textWidth-10)))
 	}
 	if d.Name != "" {
-		rows = append(rows, sAccent.Bold(true).Render(d.Name))
+		rows = append(rows, sAccent.Bold(true).Render(fit(d.Name, textWidth)))
 	}
 	switch {
 	case d.Status == tr("online"):
-		rows = append(rows, sGreen.Render(tr("● online")))
+		rows = append(rows, sGreen.Render(shown(tr("● online"))))
 	case d.Status != "":
-		rows = append(rows, sDim.Render(d.Status))
+		rows = append(rows, sDim.Render(fit(d.Status, textWidth)))
 	case d.Kind != chat.User:
-		rows = append(rows, sDim.Render(map[chat.Kind]string{chat.Bot: tr("bot"), chat.Group: tr("group"), chat.Channel: tr("channel")}[d.Kind]))
+		rows = append(rows, sDim.Render(shown(map[chat.Kind]string{chat.Bot: tr("bot"), chat.Group: tr("group"), chat.Channel: tr("channel")}[d.Kind])))
 	}
 	rows = append(rows, "")
 	if d.Username != "" {
@@ -301,23 +308,17 @@ func (m *Model) profilePane(width, height int) []string {
 		add(tr("members"), members)
 	}
 
-	left, photoRows := 0, 0
-	if d.PhotoID != 0 {
-		left, photoRows = m.profileSize()
-		left += 2
-	}
-	textWidth := width - 4 - left
 	if d.Bio != "" {
 		rows = append(rows, "")
-		for _, l := range wrap(d.Bio, textWidth) {
+		for _, l := range wrapShown(d.Bio, textWidth) {
 			rows = append(rows, sSubtext.Render(l))
 		}
 	}
 	switch {
 	case p.loading:
-		rows = append(rows, "", sDim.Render(tr("loading…")))
+		rows = append(rows, "", sDim.Render(shown(tr("loading…"))))
 	case p.err != nil:
-		rows = append(rows, "", sRed.Render(cut(chat.CleanLine(tr(p.err.Error())), textWidth)))
+		rows = append(rows, "", sRed.Render(fit(chat.CleanLine(tr(p.err.Error())), textWidth)))
 	}
 	rows = append(rows, "")
 	items := m.profileItems()
@@ -331,7 +332,7 @@ func (m *Model) profilePane(width, height int) []string {
 		if i == p.cursor {
 			style = style.Background(cRow).Bold(true)
 		}
-		rows = append(rows, style.Render(pad(cut(" "+it.label, textWidth), textWidth)))
+		rows = append(rows, style.Render(pad(" "+fit(it.label, textWidth-1), textWidth)))
 	}
 
 	// Only the text scrolls, so that the cursor stays visible.
@@ -697,7 +698,7 @@ func (c *conversation) soundLine(m *chat.Message, width int) string {
 	}
 	line := sAccent.Render(icon) + " "
 	if m.File.Kind == chat.Audio {
-		line += sText.Render(cut(m.File.Name, width-ansi.StringWidth(length)-4)) + "  "
+		line += sText.Render(fit(m.File.Name, width-ansi.StringWidth(length)-4)) + "  "
 	}
 	if m.File.Kind == chat.Voice || active {
 		bars := min(36, width-ansi.StringWidth(line)-ansi.StringWidth(length)-2)

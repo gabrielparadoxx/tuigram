@@ -280,9 +280,9 @@ func (m *Model) spectrumPane(width, height int) []string {
 	_, picked, _ := parseAccent(s.hex)
 	head := lipgloss.NewStyle().Background(picked).Render("    ") + " " + sText.Bold(true).Render(s.hex)
 	if m.palette.hard(picked) {
-		head += sYellow.Render(tr("   hard to read on your background"))
+		head += sYellow.Render(shownAfter(tr("   hard to read on your background")))
 	} else {
-		head += sDim.Render(tr("   click or drag, or use ←→↑↓ and - +"))
+		head += sDim.Render(shownAfter(tr("   click or drag, or use ←→↑↓ and - +")))
 	}
 	rows := []string{cut(head, width-4)}
 
@@ -333,7 +333,7 @@ func (m *Model) spectrumPane(width, height int) []string {
 			break
 		}
 		m.zone(x, top+h+1, n, b.act)
-		buttons += sAccent.Background(cRow).Bold(true).Render(b.label) + "  "
+		buttons += sAccent.Background(cRow).Bold(true).Render(shown(b.label)) + "  "
 		x += n + 2
 	}
 	return box(append(rows, buttons), m.menu.title, status, width, height, cAccent)

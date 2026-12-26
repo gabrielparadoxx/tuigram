@@ -89,7 +89,7 @@ func TestTablesAreTranslated(t *testing.T) {
 	check(string(errSearchGIFs))
 
 	m := setup(t)
-	names := regexp.MustCompile(`(?i)telegram|tuigram|gif|enter|ctrl|shift|space|text|link|pic|vid|wiki|cats|username|alt|tab|esc`)
+	names := regexp.MustCompile(`(?i)telegram|tuigram|gif|enter|ctrl|shift|space|text|link|pic|vid|wiki|cats|username|alt|tab|esc|from:|has:|after:|before:`)
 	for _, l := range m.helpText() {
 		if rest := names.ReplaceAllString(ansi.Strip(l), ""); latin.MatchString(rest) {
 			t.Errorf("English in the help: %q", ansi.Strip(l))

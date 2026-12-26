@@ -183,6 +183,18 @@ func (m *Model) profileItems() []menuItem {
 			}
 			add(label, false, func() tea.Cmd { return m.toggleArchive(c) })
 		}
+		if !c.Outside && c.Secret == nil {
+			label := tr("pin chat to the top")
+			if c.Pinned {
+				label = tr("unpin chat")
+			}
+			add(label, false, func() tea.Cmd { return m.togglePinned(c) })
+			label = tr("mark as unread")
+			if c.New() {
+				label = tr("mark as read")
+			}
+			add(label, false, func() tea.Cmd { return m.toggleRead(c) })
+		}
 		if c.Kind == chat.Group {
 			add(tr("members"), false, m.openProfileMembers)
 		}

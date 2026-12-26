@@ -93,3 +93,33 @@ func TestPlaylistIsRefused(t *testing.T) {
 		t.Error("played a playlist")
 	}
 }
+
+// TestOnlyRealContainers has a playlist which points to a file here, so the
+// list of protocols doesn't stop it.
+func TestOnlyRealContainers(t *testing.T) {
+	need(t, "mpv", "ffmpeg")
+	silent(t)
+	dir := t.TempDir()
+	make := func(name string, args ...string) string {
+		path := filepath.Join(dir, name)
+		args = append(append([]string{"-v", "error", "-f", "lavfi", "-i", "sine=d=0.3"}, args...), path)
+		if out, err := exec.Command("ffmpeg", args...).CombinedOutput(); err != nil {
+			t.Skip(string(out))
+		}
+		return path
+	}
+	piece := make("piece.ts", "-c:a", "aac")
+	list := filepath.Join(dir, "list.m3u8")
+	os.WriteFile(list, []byte("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:0.3,\n"+filepath.Base(piece)+"\n#EXT-X-ENDLIST\n"), 0o600)
+	plays := func(path string) bool {
+		return mpv(t.Context(), "--video=no", "--", path).Run() == nil
+	}
+	if plays(list) {
+		t.Error("played a playlist")
+	}
+	for _, path := range []string{piece, make("a.ogg", "-c:a", "libopus"), make("a.mp3"), make("a.m4a", "-c:a", "aac"), make("a.wav"), make("a.flac"), make("a.mka", "-c:a", "libopus")} {
+		if !plays(path) {
+			t.Error("doesn't play", filepath.Base(path))
+		}
+	}
+}

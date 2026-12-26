@@ -50,6 +50,14 @@ func New() *Backend {
 			c.LastID, c.Last, c.Preview = m.ID, m.Date, m.Preview(c.Kind)
 		}
 		c.ReadOutbox = c.LastID - 1
+		for i, left := len(msgs)-1, c.Unread; i >= 0; i-- {
+			if m := b.msgs[c.ID][i]; left == 0 {
+				c.ReadInbox = m.ID
+				break
+			} else if !m.Out {
+				left--
+			}
+		}
 		b.chats = append(b.chats, c)
 	}
 	them := func(s string) chat.Message { return chat.Message{Text: s} }
@@ -65,6 +73,8 @@ func New() *Backend {
 	for i, text := range map[int]string{39: "@demo_account can you book the room?", 84: "@demo_account is 6 pm fine for you?"} {
 		long[i].Text, long[i].Mention = text, true
 	}
+	long[11].Text, long[11].Pinned = "house rules: be kind, no spoilers", true
+	long[69].Text, long[69].Pinned = "the meetup is on Friday at 6 pm", true
 	hero := me("I can")
 	hero.Reactions = []chat.Reaction{{Emoji: "🔥", Count: 1204}, {Emoji: "👍", Count: 3, Mine: true}, {Emoji: chat.SpecialReaction, Special: true, Count: 2}}
 	long = append(long, by(20, "Hana", "who's bringing the projector?"), hero, by(21, "Dawit", "legend 🙌"),
@@ -136,6 +146,9 @@ func New() *Backend {
 		topic(1, by(20, "Hana", "welcome everyone")), topic(901, by(22, "Lia", "anyone up for lunch?")),
 		topic(900, by(21, "Dawit", "v1.2 is out")), topic(900, by(21, "Dawit", "changelog is on the site")))
 	add(chat.Chat{ID: chat.ChannelID(40), Name: "Hacker News", Kind: chat.Channel, Muted: true}, 40*time.Hour, linkPosts()...)
+	// Read from right to left: Persian, Arabic and Hebrew.
+	add(chat.Chat{ID: 14, Name: "لیلا احمدی", CanSend: true}, 14*24*time.Hour, them("سلام! می\u200cخواهی فردا ساعت ۱۰ ببینیم؟"), me("مرحبًا، نعم إلى اللقاء (في cafe Tomoca)"),
+		them("שלום לכולם, see you at 10:30"))
 	add(chat.Chat{ID: 13, Name: "Old Landlord", Archived: true, CanSend: true}, 90*24*time.Hour, them("the keys are with the neighbour"))
 	b.members = people()
 	b.me = chat.Profile{First: "Demo", Last: "User", Username: "demo_account", Bio: "This is you.", Birthday: "7 March", Phone: "+000 000 000"}
@@ -213,7 +226,23 @@ func (b *Backend) Send(_ context.Context, to chat.Target, text string, ents []ch
 	return m, nil
 }
 
-func (b *Backend) MarkRead(context.Context, int64, int, int) error { return nil }
+func (b *Backend) MarkRead(_ context.Context, id int64, topic, maxID int) error {
+	if topic != 0 {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if i := b.index(id); i >= 0 && maxID > b.chats[i].ReadInbox {
+		c := &b.chats[i]
+		c.ReadInbox, c.Unread = maxID, 0
+		for _, m := range b.msgs[id] {
+			if m.ID > maxID && !m.Out {
+				c.Unread++
+			}
+		}
+	}
+	return nil
+}
 
 func (b *Backend) name(id int64) string {
 	b.mu.Lock()
@@ -245,4 +274,16 @@ func (b *Backend) add(m chat.Message) chat.Message {
 func trip(n, w, h int, caption string) chat.Message {
 	return chat.Message{Sender: "Mom", SenderID: 30, Album: 1, Text: caption, Media: "photo",
 		File: &chat.File{Kind: chat.Photo, Key: fmt.Sprint("trip", n), W: w, H: h, HasPreview: true, Name: fmt.Sprintf("trip_%d.jpg", n)}}
+}
+
+// Receive adds a message as if someone had sent it, without telling anyone.
+func (b *Backend) Receive(m chat.Message) chat.Message {
+	m = b.add(m)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if i := b.index(m.ChatID); i >= 0 {
+		b.chats[i].Unread++
+		b.chats[i].LastID = m.ID
+	}
+	return m
 }

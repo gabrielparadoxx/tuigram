@@ -270,7 +270,7 @@ func TestMouseButtons(t *testing.T) {
 	if m.composer.Value() != "" {
 		t.Error("not sent")
 	}
-	clickOn(t, m, "who's bringing", tea.MouseRight)
+	clickOn(t, m, "legend", tea.MouseRight)
 	if m.menu == nil {
 		t.Error("right click shows no menu")
 	}

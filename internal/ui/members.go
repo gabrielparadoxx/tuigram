@@ -157,7 +157,7 @@ func (m *Model) membersPane(width, height int) []string {
 	bar, at := "", 0
 	put := func(text string, style lipgloss.Style, act func() tea.Cmd) {
 		m.zone(x+at, 1, ansi.StringWidth(text), act)
-		bar += style.Render(text) + "  "
+		bar += style.Render(shown(text)) + "  "
 		at += ansi.StringWidth(text) + 2
 	}
 	for i, name := range memberTabs {
@@ -171,7 +171,7 @@ func (m *Model) membersPane(width, height int) []string {
 	put(tr("a group"), sDim, func() tea.Cmd { return m.groupMenu(v.chatID) })
 	rows := []string{cut(bar, inner), ""}
 	if v.query != "" {
-		rows[1] = sSubtext.Render(cut(trf("matching “%s”, esc shows all", v.query), inner))
+		rows[1] = sSubtext.Render(fit(trf("matching “%s”, esc shows all", v.query), inner))
 	}
 
 	space := max(1, height-2-len(rows))
@@ -195,13 +195,13 @@ func (m *Model) membersPane(width, height int) []string {
 		case chat.Muted, chat.Banned:
 			role = sRed
 		}
-		right := role.Render(cut(roleLabel(p), inner/2))
-		left := dot + name.Render(p.Name)
+		right := role.Render(fit(roleLabel(p), inner/2))
+		left := dot + name.Render(fit(p.Name, inner-5-ansi.StringWidth(right)))
 		if p.Username != "" {
 			left += sDim.Render("  @" + p.Username)
 		}
 		if p.Role == chat.Regular && !p.Online {
-			left += sLine.Render("  " + p.Status)
+			left += sLine.Render("  " + shown(p.Status))
 		}
 		line := between(left, right, inner-2)
 		if i == v.cursor {
@@ -220,11 +220,11 @@ func (m *Model) membersPane(width, height int) []string {
 	}
 	switch {
 	case v.loading && len(v.list) == 0:
-		rows = append(rows, sDim.Render(tr("  loading…")))
+		rows = append(rows, sDim.Render(shownAfter(tr("  loading…"))))
 	case v.err != nil:
-		rows = append(rows, sRed.Render(cut("  "+chat.CleanLine(tr(v.err.Error())), inner)))
+		rows = append(rows, sRed.Render("  "+fit(chat.CleanLine(tr(v.err.Error())), inner-2)))
 	case len(v.list) == 0:
-		rows = append(rows, sDim.Render(tr("  nobody")))
+		rows = append(rows, sDim.Render(shownAfter(tr("  nobody"))))
 	}
 	name := tr("members")
 	if c := m.chat(v.chatID); c != nil {

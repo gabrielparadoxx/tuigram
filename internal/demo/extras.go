@@ -195,22 +195,30 @@ func (b *Backend) Archive(_ context.Context, id int64, on bool) error {
 	return b.editChat(id, func(c *chat.Chat) { c.Archived = on })
 }
 
-func (b *Backend) Search(_ context.Context, id int64, topic int, query string, before, limit int) ([]chat.Message, error) {
+func (b *Backend) PinChat(_ context.Context, id int64, on bool) error {
+	return b.editChat(id, func(c *chat.Chat) { c.Pinned = on })
+}
+
+func (b *Backend) MarkUnread(_ context.Context, id int64, on bool) error {
+	return b.editChat(id, func(c *chat.Chat) { c.Marked = on })
+}
+
+func (b *Backend) Search(_ context.Context, q chat.SearchQuery) ([]chat.Message, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var out []chat.Message
 	for where, list := range b.msgs {
-		if id != 0 && id != where {
+		if q.Chat != 0 && q.Chat != where {
 			continue
 		}
 		for _, m := range list {
-			if strings.Contains(strings.ToLower(m.Text), strings.ToLower(query)) && (before == 0 || m.ID < before) && (topic == 0 || m.Topic == topic) {
+			if q.Matches(&m) && (q.Topic == 0 || m.Topic == q.Topic) {
 				out = append(out, m)
 			}
 		}
 	}
 	slices.SortFunc(out, func(a, b chat.Message) int { return b.Date.Compare(a.Date) })
-	return out[:min(limit, len(out))], nil
+	return out[:min(q.Limit, len(out))], nil
 }
 
 // put stores a message, or schedules it.

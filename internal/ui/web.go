@@ -58,14 +58,14 @@ func (c *conversation) webCard(web *chat.WebPage, width int) card {
 		head = strings.TrimPrefix(head+" · ▶ "+clock(web.Duration), " · ")
 	}
 	if head != "" {
-		text = append(text, styled{cut(head, textW), sAccent.Bold(true).Render})
+		text = append(text, styled{shownParts(cut(head, textW)), sAccent.Bold(true).Render})
 	}
-	for _, l := range clamp(wrap(web.Title, textW), 2, textW) {
+	for _, l := range ordered(clamp(wrap(web.Title, textW), 2, textW)) {
 		text = append(text, styled{l, sText.Bold(true).Render})
 	}
 	desc := strings.Join(strings.Fields(web.Text), " ")
 	if desc != "" {
-		for _, l := range clamp(wrap(desc, textW), cardLines, textW) {
+		for _, l := range ordered(clamp(wrap(desc, textW), cardLines, textW)) {
 			text = append(text, styled{l, sSubtext.Render})
 		}
 	}

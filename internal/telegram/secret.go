@@ -38,6 +38,8 @@ const (
 	// longer still goes out later.
 	answerTime = 20 * time.Second
 	longestTry = 30 * time.Second
+	// retrySave is after how many seconds a chat is written again if that failed.
+	retrySave  = 30
 	secretText = 4096
 )
 
@@ -61,7 +63,8 @@ type secrets struct {
 	store   *secret.Store
 	chats   map[int]*secret.Chat
 	strange map[int][]secret.Raw // for chats we don't have yet
-	unsaved bool                 // something couldn't be written
+	closed  bool                 // there are chats, but they can't be read now
+	unsaved map[int]bool         // chats which couldn't be written
 	waiters map[sentKey]chan error
 	wake    chan struct{}
 	// fetch downloads an encrypted file in order.
@@ -88,7 +91,7 @@ func newSecrets(c *Client) *secrets {
 		}
 		return err
 	}
-	return &secrets{c: c, fetch: fetch, chats: map[int]*secret.Chat{}, strange: map[int][]secret.Raw{}, waiters: map[sentKey]chan error{}, wake: make(chan struct{}, 1)}
+	return &secrets{c: c, fetch: fetch, chats: map[int]*secret.Chat{}, strange: map[int][]secret.Raw{}, unsaved: map[int]bool{}, waiters: map[sentKey]chan error{}, wake: make(chan struct{}, 1)}
 }
 
 // open reads the chats from the disk, the first time it's needed.
@@ -123,7 +126,7 @@ func (s *secrets) open(ctx context.Context, create bool) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.store, s.unsaved = store, false
+	s.store, s.closed = store, false
 	for _, x := range list {
 		s.chats[x.ID] = x
 	}
@@ -144,7 +147,7 @@ func (s *secrets) start(ctx context.Context) {
 	}
 	if err := s.open(ctx, false); err != nil {
 		s.mu.Lock()
-		s.unsaved = true // the server has to keep the messages for us
+		s.closed = true // the server has to keep the messages for us
 		s.mu.Unlock()
 		s.complain(lang.F("Your secret chats are closed: %s", lang.T(err.Error())))
 	}
@@ -157,21 +160,39 @@ func (s *secrets) complain(text string) { go s.c.emit(context.Background(), chat
 func (s *secrets) holds() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.unsaved || len(s.strange) > 0
+	return s.closed || len(s.unsaved) > 0 || len(s.strange) > 0
 }
 
 // save writes a chat. The lock is held.
 func (s *secrets) save(x *secret.Chat) {
+	if err := s.keep(x); err != nil {
+		s.complain(lang.F("Couldn't save a secret chat: %s", err))
+	}
+}
+
+// keep writes a chat, and remembers whether that still has to be done: another
+// chat which was saved doesn't make up for it. The lock is held.
+func (s *secrets) keep(x *secret.Chat) error {
+	s.unsaved[x.ID] = true
 	if s.store == nil {
-		s.unsaved = true
-		return
+		return nil // open does it
 	}
 	if err := s.store.Save(x); err != nil {
-		s.unsaved = true
-		s.complain(lang.F("Couldn't save a secret chat: %s", err))
-		return
+		return err
 	}
-	s.unsaved = false
+	delete(s.unsaved, x.ID)
+	return nil
+}
+
+// forget drops everything about a chat. The lock is held.
+func (s *secrets) forget(id int) error {
+	delete(s.chats, id)
+	delete(s.strange, id)
+	delete(s.unsaved, id)
+	if s.store == nil {
+		return nil
+	}
+	return s.store.Remove(id)
 }
 
 func (s *secrets) poke() {
@@ -257,7 +278,7 @@ func (s *secrets) events(x *secret.Chat, n secret.News) []chat.Event {
 
 func (s *secrets) chat(x *secret.Chat) chat.Chat {
 	p, known := s.c.peer(x.User)
-	out := chat.Chat{ID: chat.SecretID(x.ID), Name: x.Name, Kind: chat.User, CanSend: x.Status == secret.Ready, Unread: x.Unread(), ReadOutbox: x.ReadOut, LastID: x.LastID,
+	out := chat.Chat{ID: chat.SecretID(x.ID), Name: x.Name, Kind: chat.User, CanSend: x.Status == secret.Ready, Unread: x.Unread(), ReadInbox: x.ReadIn, ReadOutbox: x.ReadOut, LastID: x.LastID,
 		Muted: x.Muted > time.Now().Unix(), Last: time.Unix(x.Since, 0),
 		Secret: &chat.Secret{User: x.User, Timer: x.Timer, State: map[secret.Status]chat.SecretState{secret.Waiting: chat.SecretWaiting, secret.Asked: chat.SecretAsked, secret.Ready: chat.SecretReady, secret.Ended: chat.SecretEnded}[x.Status]}}
 	if known {
@@ -621,12 +642,7 @@ func (s *secrets) remove(ctx context.Context, id int) error {
 	if x := s.chats[id]; x != nil {
 		s.end(x, "")
 	}
-	delete(s.chats, id)
-	delete(s.strange, id)
-	var err error
-	if s.store != nil {
-		err = s.store.Remove(id)
-	}
+	err := s.forget(id)
 	s.mu.Unlock()
 	s.c.emit(ctx, chat.ChatsChanged{})
 	return err
@@ -752,11 +768,7 @@ func (s *secrets) changed(ctx context.Context, raw tg.EncryptedChatClass) {
 		if s.chats[id] != nil {
 			s.end(s.chats[id], "")
 		}
-		delete(s.chats, id)
-		delete(s.strange, id)
-		if s.store != nil {
-			s.store.Remove(id)
-		}
+		s.forget(id)
 		events = append(events, chat.ChatsChanged{})
 	}
 	switch e := raw.(type) {
@@ -889,6 +901,13 @@ func (s *secrets) watchClock(ctx context.Context) {
 		now := time.Now()
 		var events []chat.Event
 		s.mu.Lock()
+		if round%retrySave == 0 {
+			for id := range s.unsaved {
+				if x := s.chats[id]; x != nil {
+					s.keep(x) // they heard of the problem already
+				}
+			}
+		}
 		for id, x := range s.chats {
 			// Timers start for many reasons, so look now and then as well.
 			if at := next[id]; (at == 0 || at > now.Unix()) && round%2 != 0 {
@@ -1246,20 +1265,19 @@ func (s *secrets) history(q chat.HistoryQuery) ([]chat.Message, error) {
 	return out, nil
 }
 
-func (s *secrets) search(chatID int64, query string, before, limit int) ([]chat.Message, error) {
-	id, _ := chat.SecretNumber(chatID)
+// search looks through what is on this device. Nothing goes to the server.
+func (s *secrets) search(q chat.SearchQuery) ([]chat.Message, error) {
+	id, _ := chat.SecretNumber(q.Chat)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	x := s.chats[id]
 	if x == nil {
 		return nil, errGone
 	}
-	query = strings.ToLower(query)
 	var out []chat.Message
-	for i := len(x.Messages) - 1; i >= 0 && len(out) < limit; i-- {
-		m := &x.Messages[i]
-		if (before == 0 || m.ID < before) && m.Service == "" && strings.Contains(strings.ToLower(m.Text), query) {
-			out = append(out, s.message(x, m))
+	for i := len(x.Messages) - 1; i >= 0 && len(out) < q.Limit; i-- {
+		if m := s.message(x, &x.Messages[i]); q.Matches(&m) {
+			out = append(out, m)
 		}
 	}
 	return out, nil

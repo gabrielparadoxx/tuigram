@@ -107,7 +107,7 @@ func (m *Model) callBox() []string {
 		top = lipgloss.NewStyle().Background(tint).Foreground(lipgloss.Color("0")).Bold(true).Render(initials(c.From.Name))
 		bottom = fg(tint).Render("▀▀▀▀")
 	}
-	button := tr(" ✕ decline ")
+	button := shown(tr(" ✕ decline "))
 	x := m.width - 2 - ansi.StringWidth(button)
 	m.zone(x, 1, ansi.StringWidth(button), m.decline)
 	kind := tr(" is calling")
@@ -125,9 +125,10 @@ func (m *Model) callBox() []string {
 		hint = sAccent.Render("alt+d") + "   "
 	}
 	// The name may be cut, but not the button.
+	name := fit(c.From.Name, x-8)
 	return box([]string{
-		between(top+" "+sText.Bold(true).Render(c.From.Name)+sSubtext.Render(kind), lipgloss.NewStyle().Background(cRed).Foreground(lipgloss.Color("0")).Bold(true).Render(button), m.width-4),
-		between(bottom+" "+sDim.Render(strings.Join(about, " · ")), hint, m.width-4),
+		between(top+" "+sText.Bold(true).Render(name)+sSubtext.Render(shownAfter(kind)), lipgloss.NewStyle().Background(cRed).Foreground(lipgloss.Color("0")).Bold(true).Render(button), m.width-4),
+		between(bottom+" "+sDim.Render(shownParts(strings.Join(about, " · "))), hint, m.width-4),
 	}, "", "", m.width, callHeight, cGreen)
 }
 

@@ -44,8 +44,9 @@ type movie struct {
 	dec        *video.Decoder
 	cols, rows int // the size decoded for
 	started    time.Time
-	stale      bool // the decoder has to start again from another position
-	waiting    bool // for the first picture from the decoder
+	from       float64 // where the decoder started
+	stale      bool    // the decoder has to start again from another position
+	waiting    bool    // for the first picture from the decoder
 	img        *image.RGBA
 	shown      int // counts pictures
 	ticking    bool
@@ -231,7 +232,8 @@ func (m *Model) project() tea.Cmd {
 		}
 		mv.stale, mv.waiting, mv.started = false, true, time.Now()
 		var err error
-		mv.dec, err = video.Decode(m.ctx, mv.src, p.now(), cols*m.cell.w, rows*m.cell.h, m.movieRate(mv))
+		mv.from = p.now()
+		mv.dec, err = video.Decode(m.ctx, mv.src, mv.from, cols*m.cell.w, rows*m.cell.h, m.movieRate(mv))
 		if err != nil {
 			m.stopSound()
 			return m.fail(tr("Couldn't play this"), err)
@@ -240,7 +242,9 @@ func (m *Model) project() tea.Cmd {
 	if mv.dec != nil && !mv.stale {
 		pos := p.now()
 		if mv.waiting {
-			pos += 1 / float64(m.movieRate(mv)) // any first picture will do
+			// The first picture will do. After skipping, the player may turn out
+			// to be a bit before it, and would never get there while paused.
+			pos = max(pos, mv.from) + 1/float64(m.movieRate(mv))
 		}
 		if img := mv.dec.Take(pos); img != nil {
 			if mv.inline {

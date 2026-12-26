@@ -66,6 +66,9 @@ type Client struct {
 
 var _ chat.Backend = (*Client)(nil)
 
+// Version is that of tuigram. People see it in the list of their devices.
+const Version = "0.1.0"
+
 // New prepares a client. Nothing is sent before Run. The login is kept in the file
 // at sessionPath. All connections take the route, or the direct way if it's nil.
 func New(appID int, appHash, sessionPath string, via Route) *Client {
@@ -81,7 +84,7 @@ func New(appID int, appHash, sessionPath string, via Route) *Client {
 	d := tg.NewUpdateDispatcher()
 	c.gaps = updates.New(updates.Config{Handler: d, AccessHasher: hasher{c}, Storage: c.place})
 	c.td = telegram.NewClient(appID, appHash, telegram.Options{
-		SessionStorage: &telegram.FileSessionStorage{Path: sessionPath},
+		SessionStorage: &sessionFile{path: sessionPath},
 		Resolver:       via,
 		UpdateHandler: telegram.UpdateHandlerFunc(func(ctx context.Context, u tg.UpdatesClass) error {
 			c.noticeScan(u)
@@ -92,7 +95,7 @@ func New(appID int, appHash, sessionPath string, via Route) *Client {
 			hook.UpdateHook(c.gaps.Handle),
 			hook.AffectedHook(c.gaps),
 		},
-		Device: telegram.DeviceConfig{DeviceModel: "tuigram", AppVersion: "0.1"},
+		Device: telegram.DeviceConfig{DeviceModel: "tuigram", AppVersion: Version},
 		OnConnectionState: func(s telegram.ConnectionState) {
 			// Must not block, and only the latest state matters.
 			select {
@@ -110,10 +113,19 @@ func New(appID int, appHash, sessionPath string, via Route) *Client {
 	return c
 }
 
+// connect calls f while connected. Telegram can already refuse the api_id before f.
+func (c *Client) connect(ctx context.Context, f func(ctx context.Context) error) error {
+	err := c.td.Run(ctx, f)
+	if problem := apiProblem(err); problem != nil {
+		return problem
+	}
+	return err
+}
+
 // Run connects, logs in if needed, and calls f while receiving updates.
 func (c *Client) Run(ctx context.Context, login Prompter, f func(ctx context.Context) error) error {
 	defer close(c.done)
-	return c.td.Run(ctx, func(ctx context.Context) error {
+	return c.connect(ctx, func(ctx context.Context) error {
 		if err := c.login(ctx, login); err != nil {
 			return err
 		}
@@ -196,10 +208,10 @@ func (c *Client) handle(d tg.UpdateDispatcher) {
 		return c.emit(ctx, chat.Deleted{ChatID: chat.ChannelID(u.ChannelID), IDs: u.Messages})
 	})
 	d.OnReadHistoryInbox(func(ctx context.Context, _ tg.Entities, u *tg.UpdateReadHistoryInbox) error {
-		return c.emit(ctx, chat.ReadInbox{ChatID: peerID(u.Peer), Unread: u.StillUnreadCount})
+		return c.emit(ctx, chat.ReadInbox{ChatID: peerID(u.Peer), MaxID: u.MaxID, Unread: u.StillUnreadCount})
 	})
 	d.OnReadChannelInbox(func(ctx context.Context, _ tg.Entities, u *tg.UpdateReadChannelInbox) error {
-		return c.emit(ctx, chat.ReadInbox{ChatID: chat.ChannelID(u.ChannelID), Unread: u.StillUnreadCount})
+		return c.emit(ctx, chat.ReadInbox{ChatID: chat.ChannelID(u.ChannelID), MaxID: u.MaxID, Unread: u.StillUnreadCount})
 	})
 	d.OnReadHistoryOutbox(func(ctx context.Context, _ tg.Entities, u *tg.UpdateReadHistoryOutbox) error {
 		return c.emit(ctx, chat.ReadOutbox{ChatID: peerID(u.Peer), MaxID: u.MaxID})
@@ -247,6 +259,21 @@ func (c *Client) handle(d tg.UpdateDispatcher) {
 		return c.emit(ctx, chat.ChatsChanged{})
 	})
 	changed := func(ctx context.Context) error { return c.emit(ctx, chat.ChatsChanged{}) }
+	d.OnDialogPinned(func(ctx context.Context, _ tg.Entities, _ *tg.UpdateDialogPinned) error { return changed(ctx) })
+	d.OnPinnedDialogs(func(ctx context.Context, _ tg.Entities, _ *tg.UpdatePinnedDialogs) error { return changed(ctx) })
+	d.OnDialogUnreadMark(func(ctx context.Context, _ tg.Entities, u *tg.UpdateDialogUnreadMark) error {
+		p, ok := u.Peer.(*tg.DialogPeer)
+		if !ok || u.SavedPeerID != nil {
+			return nil // a folder, or a part of a chat
+		}
+		return c.emit(ctx, chat.MarkChanged{ChatID: peerID(p.Peer), Marked: u.Unread})
+	})
+	d.OnPinnedMessages(func(ctx context.Context, _ tg.Entities, u *tg.UpdatePinnedMessages) error {
+		return c.emit(ctx, chat.PinsChanged{ChatID: peerID(u.Peer), IDs: u.Messages, Pinned: u.Pinned})
+	})
+	d.OnPinnedChannelMessages(func(ctx context.Context, _ tg.Entities, u *tg.UpdatePinnedChannelMessages) error {
+		return c.emit(ctx, chat.PinsChanged{ChatID: chat.ChannelID(u.ChannelID), IDs: u.Messages, Pinned: u.Pinned})
+	})
 	d.OnDialogFilter(func(ctx context.Context, _ tg.Entities, _ *tg.UpdateDialogFilter) error { return changed(ctx) })
 	d.OnDialogFilters(func(ctx context.Context, _ tg.Entities, _ *tg.UpdateDialogFilters) error { return changed(ctx) })
 	d.OnDialogFilterOrder(func(ctx context.Context, _ tg.Entities, _ *tg.UpdateDialogFilterOrder) error { return changed(ctx) })

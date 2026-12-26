@@ -313,7 +313,7 @@ func TestSecretChat(t *testing.T) {
 		return read && typing
 	})
 
-	list, err := b.client.Search(ctx, secretChat, 0, "NOON", 0, 10)
+	list, err := b.client.Search(ctx, chat.SearchQuery{Chat: secretChat, Text: "NOON", Limit: 10})
 	if err != nil || len(list) != 1 {
 		t.Error("not found", list, err)
 	}
@@ -555,5 +555,44 @@ func TestPlaceInQueue(t *testing.T) {
 	os.WriteFile(path, []byte("{"), 0o600)
 	if _, now := open(1); now.Qts != 50 {
 		t.Error(fmt.Sprint("a damaged file: ", now))
+	}
+}
+
+func TestUnsavedChatIsNotForgotten(t *testing.T) {
+	c := client(func(bin.Encoder) (bin.Encoder, error) { return nil, errors.New("offline") })
+	s, dir := c.secret, t.TempDir()
+	store, err := secret.OpenStore(dir, make([]byte, secret.StoreKeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.dir, s.store = dir, store
+	// A folder in its place keeps the first chat from being written.
+	inTheWay := filepath.Join(dir, "1.chat")
+	if err := os.MkdirAll(filepath.Join(inTheWay, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a, b := secret.New(1, 1, 1, true, time.Now()), secret.New(2, 1, 2, true, time.Now())
+	s.chats[1], s.chats[2] = a, b
+	s.save(a)
+	s.save(b)
+	if !s.holds() {
+		t.Error("the server would forget what couldn't be saved")
+	}
+	if err := os.RemoveAll(inTheWay); err != nil {
+		t.Fatal(err)
+	}
+	go s.watchClock(t.Context()) // tries again by itself
+	for wait := time.Now().Add(5 * time.Second); s.holds(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(wait) {
+			t.Fatal("the server keeps messages for ever")
+		}
+	}
+
+	s.mu.Lock()
+	s.unsaved[2] = true
+	s.mu.Unlock()
+	s.remove(t.Context(), 2)
+	if s.holds() {
+		t.Error("waits for a chat which is gone")
 	}
 }

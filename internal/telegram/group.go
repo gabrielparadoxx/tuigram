@@ -50,6 +50,7 @@ func toRights(base tg.ChatAdminRights, want chat.Right) tg.ChatAdminRights {
 func friendly(err error) error {
 	for code, text := range map[string]string{
 		"QUOTE_TEXT_INVALID":                "Telegram can't find the quoted part, reply to the whole message instead",
+		"PINNED_DIALOGS_TOO_MUCH":           "you can't pin any more chats",
 		"CHAT_ADMIN_REQUIRED":               "only admins can do that here",
 		"USER_ADMIN_INVALID":                "you can't change this admin, someone else made them one",
 		"RIGHT_FORBIDDEN":                   "you can't give rights you don't have yourself",

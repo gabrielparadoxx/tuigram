@@ -150,7 +150,28 @@ func (b *Backend) Delete(_ context.Context, id int64, ids []int, _ bool) error {
 	return nil
 }
 
-func (b *Backend) Pin(context.Context, int64, int, bool) error { return nil }
+func (b *Backend) Pin(_ context.Context, chatID int64, id int, pin bool) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i := range b.msgs[chatID] {
+		if m := &b.msgs[chatID][i]; m.ID == id {
+			m.Pinned = pin
+		}
+	}
+	return nil
+}
+
+func (b *Backend) Pinned(_ context.Context, chatID int64, topic, limit int) ([]chat.Message, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []chat.Message
+	for _, m := range slices.Backward(b.msgs[chatID]) {
+		if m.Pinned && (topic == 0 || m.Topic == topic) && len(out) < limit {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
 
 func (b *Backend) StickerSets(context.Context) ([]chat.StickerSet, error) {
 	b.mu.Lock()

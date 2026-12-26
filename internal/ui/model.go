@@ -23,6 +23,7 @@ import (
 	"tuigram/internal/chat"
 	"tuigram/internal/emoji"
 	"tuigram/internal/notify"
+	"tuigram/internal/rtl"
 )
 
 const (
@@ -163,12 +164,15 @@ type Model struct {
 	tempCount     int
 
 	palette  palette
-	cell     shape
-	sharp    bool // the terminal can show real pictures
-	pictures map[string]*picture
-	memory   *cache.Memory[image.Image]
-	fetching int
-	tick     int
+	keyboard keyboard
+	// ownDirection is what the terminal needs for text from right to left.
+	ownDirection rtl.Mode
+	cell         shape
+	sharp        bool // the terminal can show real pictures
+	pictures     map[string]*picture
+	memory       *cache.Memory[image.Image]
+	fetching     int
+	tick         int
 	// mentionAt is the mention we went to last.
 	mentionAt struct {
 		chat int64
@@ -251,6 +255,7 @@ func Run(ctx context.Context, b chat.Backend, opts Options) error {
 	m.memory.SetLimit(int64(opts.Settings.MemoryMB) * 1_000_000)
 	sweepPrivate(privateRoot)
 	defer m.cleanup()
+	m.useDirection()
 	m.joined, m.joinedLetters = joins()
 	_, err := tea.NewProgram(m, tea.WithContext(ctx), tea.WithImageProtocol(opts.Images)).Run()
 	if errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
@@ -261,7 +266,7 @@ func Run(ctx context.Context, b chat.Backend, opts Options) error {
 
 // Init returns the first commands, as Bubble Tea asks for.
 func (m *Model) Init() tea.Cmd {
-	cmds := []tea.Cmd{m.reload(), m.listen(), m.responses(), askColors(), tea.RequestImageSupport}
+	cmds := []tea.Cmd{m.reload(), m.listen(), m.responses(), askColors(), tea.RequestImageSupport, tea.RequestTerminalVersion}
 	if m.joined {
 		cmds = append(cmds, countJoined)
 	}
@@ -384,7 +389,8 @@ func (m *Model) sendNext() tea.Cmd {
 func (m *Model) markRead() tea.Cmd {
 	c := m.conv.chat
 	topic := m.conv.topic
-	if c == nil || c.Outside || (topic == 0 && c.Unread == 0) || !m.termFocused || !m.conv.follow || m.conv.gap || m.covered() || !m.paneVisible() {
+	unmark := c != nil && topic == 0 && c.Marked && !m.conv.keepMark
+	if c == nil || c.Outside || (topic == 0 && c.Unread == 0 && !unmark) || m.conv.landing || !m.termFocused || !m.conv.follow || m.conv.gap || m.covered() || !m.paneVisible() {
 		return nil
 	}
 	last := 0
@@ -402,7 +408,10 @@ func (m *Model) markRead() tea.Cmd {
 		}
 		m.conv.readTo = last
 	} else {
-		c.Unread = 0
+		c.Unread, c.ReadInbox = 0, max(c.ReadInbox, last)
+		if unmark {
+			c.Marked = false
+		}
 	}
 	id := c.ID
 	return func() tea.Msg {
@@ -410,6 +419,11 @@ func (m *Model) markRead() tea.Cmd {
 		defer cancel()
 		if m.opts.Notify != nil {
 			m.opts.Notify.Clear(id, last)
+		}
+		if unmark {
+			if err := m.backend.MarkUnread(ctx, id, false); err != nil {
+				return readMsg{err}
+			}
 		}
 		return readMsg{m.backend.MarkRead(ctx, id, topic, last)}
 	}
@@ -453,6 +467,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.CursorColorMsg:
 		m.palette.cursor = msg.Color
 		m.applyTheme()
+	case tea.TerminalVersionMsg:
+		m.gotTerminal(msg.Name)
 	case tea.ImageSupportMsg:
 		m.sharp = msg.Protocol != tea.ImageProtocolHalfBlocks
 		if msg.CellWidth > 0 && msg.CellHeight > 0 {
@@ -492,6 +508,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmd = m.gotBrowsed(msg)
 	case pastedMsg:
 		cmd = m.gotPasted(msg)
+	case sendersMsg:
+		cmd = m.gotSenders(msg)
+	case pinsMsg:
+		m.gotPins(msg)
 	case doneMsg:
 		cmd = m.gotDone(msg)
 	case editedMsg:
@@ -548,7 +568,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.BlurMsg:
 		m.termFocused = false
 	case tea.KeyPressMsg:
-		if k, ok := m.opts.Keys.swap(msg, m.isTyping()); ok {
+		if k, ok := m.usual(msg); ok {
 			cmd = m.key(k)
 		}
 	case tea.MouseWheelMsg:
@@ -609,6 +629,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	m.dropPreview()
 	hint := tea.Batch(m.suggest(), m.updateAssist())
 	m.resize()
+	m.noteSeen()
 	return m, tea.Batch(cmd, hint, m.watchDraft(), m.markRead(), m.markMentions(), m.project(), m.fetch(), m.animate())
 }
 
@@ -677,6 +698,16 @@ func (m *Model) gotHistory(msg historyMsg) tea.Cmd {
 		c.gap = len(msg.msgs) == 0 || msg.msgs[len(msg.msgs)-1].ID < c.chat.LastID
 		m.resize()
 		c.layout()
+		if c.landing {
+			if len(c.msgs) == 0 {
+				return m.toNewest()
+			}
+			c.land()
+			if len(c.lines) < c.height {
+				return m.older()
+			}
+			return nil
+		}
 		at := c.goTo
 		c.goTo = 0
 		if _, ok := c.find(at); !ok {
@@ -722,6 +753,9 @@ func (m *Model) gotHistory(msg historyMsg) tea.Cmd {
 	}
 	m.resize()
 	c.layout()
+	if c.landing {
+		c.land()
+	}
 	if !c.exhausted && len(c.lines) < c.height {
 		return m.older() // fill the screen
 	}
@@ -849,6 +883,15 @@ func (m *Model) event(e chat.Event) tea.Cmd {
 		}
 	case chat.ReactionsChanged:
 		m.gotReactions(e)
+	case chat.MarkChanged:
+		if ch := m.chat(e.ChatID); ch != nil {
+			ch.Marked = e.Marked
+			if c.chat == ch {
+				c.keepMark = e.Marked
+			}
+		}
+	case chat.PinsChanged:
+		return m.gotPinsChanged(e)
 	case chat.MentionsRead:
 		return m.gotMentionsRead(e)
 	case chat.DraftChanged:
@@ -908,7 +951,7 @@ func (m *Model) event(e chat.Event) tea.Cmd {
 		}
 	case chat.ReadInbox:
 		if ch := m.chat(e.ChatID); ch != nil {
-			ch.Unread = e.Unread
+			ch.Unread, ch.ReadInbox = e.Unread, max(ch.ReadInbox, e.MaxID)
 		}
 		if e.Unread == 0 {
 			return m.unnotify(e.ChatID, 0)
@@ -991,6 +1034,7 @@ func (m *Model) openChat(id int64) tea.Cmd {
 	m.uncover()
 	m.cursor = id
 	if c == m.conv.chat {
+		m.conv.keepMark = false
 		return m.compose()
 	}
 	cmd := m.show(c, nil, 0)
@@ -1132,6 +1176,7 @@ func (m *Model) enqueue(o outgoing) tea.Cmd {
 		if m.conv.gap {
 			back = m.toNewest()
 		}
+		m.conv.landing = false
 		m.conv.put(o.message())
 		m.resize()
 		m.conv.layout()
@@ -1280,7 +1325,7 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 			return m.nextMention(m.conv.chat.ID)
 		}
 		return m.nextMention(m.cursor)
-	case "M", "A":
+	case "M", "A", "R":
 		c := m.chat(m.cursor)
 		if m.focus == onMessages {
 			c = m.conv.chat
@@ -1288,8 +1333,11 @@ func (m *Model) key(k tea.KeyPressMsg) tea.Cmd {
 		if c == nil || c.Outside {
 			return nil
 		}
-		if k.String() == "A" {
+		switch k.String() {
+		case "A":
 			return m.toggleArchive(c)
+		case "R":
+			return m.toggleRead(c)
 		}
 		return m.muteMenu(c)
 	case "a":
@@ -1390,6 +1438,10 @@ func (m *Model) keySidebar(k tea.KeyPressMsg) tea.Cmd {
 		return m.openProfile(m.cursor)
 	case "u":
 		return m.openMembers(m.cursor)
+	case "T":
+		if c := m.chat(m.cursor); c != nil && !c.Outside {
+			return m.togglePinned(c)
+		}
 	case "ctrl+f":
 		return m.askSearch(0)
 	case "l", "right", "tab":
@@ -1452,6 +1504,8 @@ func (m *Model) keyMessages(k tea.KeyPressMsg) tea.Cmd {
 		return m.mark()
 	case "t":
 		return m.openTopics()
+	case "T":
+		return m.showPins()
 	case "+":
 		return m.reactMenu()
 	case "S":

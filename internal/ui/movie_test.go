@@ -97,6 +97,8 @@ func TestMoviePlaysInTheApp(t *testing.T) {
 	if d := p.now() - was; d < 4.9 || d > 5.1 {
 		t.Error("skipped", d)
 	}
+	l.until("a new decoder", func() bool { return p.movie.waiting && !p.movie.stale })
+	p.state.Pos -= 0.3 // players don't always go exactly where they should
 	l.until("the picture after skipping", func() bool { return p.movie.shown > shown && !p.movie.waiting && !p.movie.stale })
 	l.send(tea.KeyPressMsg{Code: tea.KeySpace})
 

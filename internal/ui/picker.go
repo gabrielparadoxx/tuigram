@@ -394,11 +394,11 @@ func (m *Model) pickerBox(width int) []string {
 
 	switch {
 	case p.loading && p.count() == 0:
-		rows = append(rows, sDim.Render(tr("loading…")))
+		rows = append(rows, sDim.Render(shown(tr("loading…"))))
 	case p.err != nil:
-		rows = append(rows, sRed.Render(cut(chat.CleanLine(tr(p.err.Error())), inner)))
+		rows = append(rows, sRed.Render(fit(chat.CleanLine(tr(p.err.Error())), inner)))
 	case p.count() == 0:
-		rows = append(rows, sDim.Render(tr("nothing found")))
+		rows = append(rows, sDim.Render(shown(tr("nothing found"))))
 	case p.tab == emojiTab:
 		rows = append(rows, m.emojiRows(x, y+1)...)
 	default:

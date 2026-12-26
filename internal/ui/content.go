@@ -128,10 +128,11 @@ func codeIn(m chat.Message) []string {
 	return out
 }
 
-// rich draws a text with its formatting, wrapped.
-func rich(text string, ents []chat.Entity, width int, showHidden bool) []string {
+// rich draws a text with its formatting, wrapped into the lines of each
+// paragraph.
+func rich(text string, ents []chat.Entity, width int, showHidden bool) [][]string {
 	if len(ents) == 0 {
-		return wrapped(paint(sText, text), width)
+		return paragraphs(paint(sText, text), width)
 	}
 	cuts := []int{0, len(text)}
 	for _, e := range ents {
@@ -181,7 +182,15 @@ func rich(text string, ents []chat.Entity, width int, showHidden bool) []string 
 		}
 		out.WriteString(paint(style, part))
 	}
-	return wrapped(out.String(), width)
+	return paragraphs(out.String(), width)
+}
+
+func paragraphs(s string, width int) [][]string {
+	var out [][]string
+	for part := range strings.SplitSeq(s, "\n") {
+		out = append(out, wrapped(part, width))
+	}
+	return out
 }
 
 func wrapped(s string, width int) []string {
@@ -200,7 +209,7 @@ func hidesSomething(m *chat.Message) bool {
 // pollLines draws a poll. The results show once we voted or it's over.
 func pollLines(p *chat.Poll, width int) (lines []string, options []int) {
 	width = min(width, 46)
-	for _, l := range wrap(p.Question, width) {
+	for _, l := range wrapShown(p.Question, width) {
 		lines = append(lines, sText.Bold(true).Render(strings.TrimRight(l, " ")))
 	}
 	kind := tr("anonymous poll")
@@ -219,7 +228,7 @@ func pollLines(p *chat.Poll, width int) (lines []string, options []int) {
 	if p.Closed {
 		kind = tr("final results")
 	}
-	lines = append(lines, sDim.Render(cut(kind+" · "+plural(p.Total, "vote"), width)))
+	lines = append(lines, sDim.Render(shownParts(cut(kind+" · "+plural(p.Total, "vote"), width))))
 	voted := p.Voted()
 	results := voted || p.Closed
 	for _, o := range p.Options {
@@ -233,7 +242,7 @@ func pollLines(p *chat.Poll, width int) (lines []string, options []int) {
 			mark = sAccent.Render("● ")
 		}
 		if !results {
-			lines = append(lines, mark+style.Render(cut(o.Text, width-2)))
+			lines = append(lines, mark+style.Render(fit(o.Text, width-2)))
 			options = append(options, len(lines)-1)
 			continue
 		}
@@ -241,13 +250,14 @@ func pollLines(p *chat.Poll, width int) (lines []string, options []int) {
 		if p.Total > 0 {
 			percent = (200*o.Votes + p.Total) / (2 * p.Total)
 		}
-		lines = append(lines, between(mark+style.Render(o.Text), sSubtext.Render(fmt.Sprintf("%d%%", percent)), width))
+		share := fmt.Sprintf("%d%%", percent)
+		lines = append(lines, between(mark+style.Render(fit(o.Text, width-3-len(share))), sSubtext.Render(share), width))
 		options = append(options, len(lines)-1)
 		full := min(width-2, (width-2)*percent/100)
 		lines = append(lines, "  "+sAccent.Render(strings.Repeat("━", full))+sLine.Render(strings.Repeat("━", width-2-full)))
 	}
 	if voted && p.Solution != "" {
-		for _, l := range wrap(p.Solution, width) {
+		for _, l := range wrapShown(p.Solution, width) {
 			lines = append(lines, sSubtext.Italic(true).Render(strings.TrimRight(l, " ")))
 		}
 	}
@@ -264,12 +274,12 @@ func buttonRow(row []chat.Button, width int) (line string, at [][2]int) {
 		if i < width-(n-1)-w*n {
 			w++
 		}
-		label := b.Text
+		label, mark := b.Text, ""
 		switch b.Kind {
 		case chat.LinkButton:
-			label += " ↗"
+			mark = " ↗"
 		case chat.CopyButton:
-			label += " ⧉"
+			mark = " ⧉"
 		}
 		style := fg(cAccent).Background(cRow)
 		if b.Kind == chat.OtherButton {
@@ -280,7 +290,7 @@ func buttonRow(row []chat.Button, width int) (line string, at [][2]int) {
 		}
 		w = max(1, w)
 		at = append(at, [2]int{ansi.StringWidth(line), w})
-		line += style.Render(pad(center(cut(label, w), w), w))
+		line += style.Render(pad(center(cut(fit(label, w-ansi.StringWidth(mark))+mark, w), w), w))
 	}
 	return line, at
 }

@@ -60,7 +60,7 @@ func (m *Model) whoRows(c *chat.Chat, note string, selected bool, w int) []strin
 		about = note
 	}
 	row := func(photo string, style lipgloss.Style, text string) string {
-		return on(sText).Render("  ") + photo + style.Render(pad(" "+cut(text, w-8), w-6))
+		return on(sText).Render("  ") + photo + style.Render(pad(" "+shownParts(cut(text, w-8)), w-6))
 	}
 	return []string{row(top, on(sText).Bold(selected), strings.TrimSpace(c.Name)), row(bottom, on(sDim), about)}
 }

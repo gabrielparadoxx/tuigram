@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"tuigram/internal/chat"
+	"tuigram/internal/rtl"
 )
 
 // Selecting text with the mouse, in messages and in the text being written.
@@ -22,14 +23,16 @@ const maxQuote = 1024
 type textPart struct {
 	id, line, col int
 	lines         []string
-	from, to      int // bytes of the text of the message
+	drawn         []rtl.Line // the same, in the order they are shown
+	from, to      int        // bytes of the text of the message
 }
 
 // textRow is a line of a message with the place of each letter in its text.
 type textRow struct {
 	line, col int
-	cells     []textCell
+	cells     []textCell // in the order of the text
 	from, to  int
+	fromRight bool // it's read from right to left
 }
 
 type textCell struct{ x, w, from, to int }
@@ -46,7 +49,11 @@ func (p textPart) rows(text string) []textRow {
 			}
 		}
 		row := textRow{line: p.line + i, col: p.col, from: -1}
-		x, tabs := 0, 0
+		var slots []rtl.Slot
+		if i < len(p.drawn) {
+			slots, row.fromRight = p.drawn[i].Slots, p.drawn[i].FromRight
+		}
+		x, n, tabs := 0, 0, 0
 		for s := ansi.Strip(l); s != ""; {
 			letter, w := ansi.FirstGraphemeCluster(s, ansi.GraphemeWidth)
 			if letter == "" {
@@ -71,8 +78,15 @@ func (p textPart) rows(text string) []textRow {
 				to = from + len(next)
 			}
 			at = to
-			if from < to {
-				row.cells = append(row.cells, textCell{x, w, from, to})
+			cell := textCell{x, w, from, to}
+			if n < len(slots) {
+				cell.x, cell.w = slots[n].X, slots[n].W
+			}
+			n++
+			if last := len(row.cells) - 1; from < to && slots != nil && last >= 0 && row.cells[last].x == cell.x {
+				row.cells[last].to = to // two letters drawn as one
+			} else if from < to {
+				row.cells = append(row.cells, cell)
 				if row.from < 0 {
 					row.from = from
 				}
@@ -111,15 +125,22 @@ func letterAt(rows []textRow, line, col int) (from, to int) {
 		return end, end
 	}
 	r := rows[i]
-	if r.line > line || col < r.col {
+	if r.line > line {
 		return r.from, r.from
+	}
+	left, right := r.from, r.to
+	if r.fromRight {
+		left, right = r.to, r.from
+	}
+	if col < r.col {
+		return left, left
 	}
 	for _, c := range r.cells {
 		if x := col - r.col; x >= c.x && x < c.x+c.w {
 			return c.from, c.to
 		}
 	}
-	return r.to, r.to
+	return right, right
 }
 
 // selectedPart is the part of a message which is highlighted.
@@ -132,19 +153,27 @@ func (c *conversation) highlight(lines []string, first int) {
 		if i < 0 || i >= len(lines) {
 			continue
 		}
+		// Where the direction changes, one part of the text is several here.
+		cells := slices.SortedFunc(slices.Values(r.cells), func(a, b textCell) int { return a.x - b.x })
 		from, to := -1, 0
-		for _, l := range r.cells {
-			if l.from < c.part.to && l.to > c.part.from {
-				if from < 0 {
-					from = r.col + l.x
-				}
-				to = r.col + l.x + l.w
+		mark := func() {
+			if from >= 0 {
+				l := lines[i]
+				lines[i] = ansi.Truncate(l, from, "") + sText.Reverse(true).Render(ansi.Strip(ansi.Cut(l, from, to))) + ansi.TruncateLeft(l, to, "")
 			}
+			from = -1
 		}
-		if from >= 0 {
-			l := lines[i]
-			lines[i] = ansi.Truncate(l, from, "") + sText.Reverse(true).Render(ansi.Strip(ansi.Cut(l, from, to))) + ansi.TruncateLeft(l, to, "")
+		for _, l := range cells {
+			if l.from >= c.part.to || l.to <= c.part.from {
+				mark()
+				continue
+			}
+			if from < 0 {
+				from = r.col + l.x
+			}
+			to = r.col + l.x + l.w
 		}
+		mark()
 	}
 }
 

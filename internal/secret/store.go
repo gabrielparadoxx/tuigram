@@ -17,7 +17,10 @@ import (
 // StoreKeySize is the size of the key which protects the folder.
 const StoreKeySize = 32
 
-var boxName = regexp.MustCompile(`^(-?[0-9]+)\.chat$`)
+var (
+	boxName  = regexp.MustCompile(`^(-?[0-9]+)\.chat$`)
+	leftover = regexp.MustCompile(`^\.new-[0-9]+$`)
+)
 
 // Store keeps the chats on disk, encrypted: one file each.
 type Store struct {
@@ -141,9 +144,16 @@ func WriteFile(path string, data []byte) error {
 }
 
 // Sweep removes what a crash left behind.
-func (s *Store) Sweep() {
-	list, _ := filepath.Glob(filepath.Join(s.dir, ".new-*"))
-	for _, path := range list {
+func (s *Store) Sweep() { Sweep(s.dir) }
+
+// Sweep removes what WriteFile left in a folder when it was interrupted.
+func Sweep(dir string) {
+	list, _ := os.ReadDir(dir)
+	for _, e := range list {
+		if !leftover.MatchString(e.Name()) {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
 		if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) > time.Minute {
 			os.Remove(path)
 		}

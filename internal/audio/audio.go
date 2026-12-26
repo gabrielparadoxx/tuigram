@@ -79,9 +79,14 @@ func (s Stream) args(start float64) ([]string, error) {
 		"--cache-secs=10", "--demuxer-max-bytes=32MiB", "--", s.URL}, nil
 }
 
+// containers are the kinds of files which are played, as ffmpeg calls them. All
+// of them have the sound or video in them, unlike playlists.
+const containers = "aac,ac3,aiff,amr,ape,asf,au,avi,caf,dsf,dts,eac3,flac,flv,matroska,mov,mp3,mpc,mpc8,mpeg,mpegts,ogg,tta,w64,wav,wv"
+
 // safe keeps a file from someone else from acting as a playlist, loading other
 // files or reaching the network.
-var safe = []string{"--no-terminal", "--keep-open=no", "--demuxer=lavf", "--demuxer-lavf-o=protocol_whitelist=[file]",
+var safe = []string{"--no-terminal", "--keep-open=no", "--demuxer=lavf",
+	"--demuxer-lavf-o=protocol_whitelist=[file],format_whitelist=[" + containers + "]",
 	"--ytdl=no", "--load-scripts=no", "--audio-file-auto=no", "--cover-art-auto=no", "--sub-auto=no"}
 
 func mpv(ctx context.Context, args ...string) *exec.Cmd {

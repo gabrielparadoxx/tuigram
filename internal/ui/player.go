@@ -83,7 +83,7 @@ func (m *Model) player() string {
 	if showVolume {
 		left -= 14
 	}
-	if name := cut(p.name, min(30, left/2)); left >= 24 && name != "" {
+	if name := fit(p.name, min(30, left/2)); left >= 24 && name != "" {
 		m.zone(at, y, ansi.StringWidth(name), m.togglePlayer)
 		left -= ansi.StringWidth(name) + 2
 		style := sText

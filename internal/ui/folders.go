@@ -30,7 +30,7 @@ const unreadFolder = 1
 // folders are ours, which come first.
 var folders = []folder{
 	{name: "all", has: func(c *chat.Chat) bool { return !c.Archived }},
-	{name: "unread", has: func(c *chat.Chat) bool { return !c.Archived && c.Unread > 0 }},
+	{name: "unread", has: func(c *chat.Chat) bool { return !c.Archived && c.New() }},
 	{name: "people", has: func(c *chat.Chat) bool { return !c.Archived && (c.Kind == chat.User || c.Kind == chat.Bot) }},
 	{name: "groups", has: func(c *chat.Chat) bool { return !c.Archived && c.Kind == chat.Group }},
 	{name: "channels", has: func(c *chat.Chat) bool { return !c.Archived && c.Kind == chat.Channel }},
@@ -108,7 +108,7 @@ func (m *Model) chooseFolder(i int) tea.Cmd {
 func (m *Model) unreadIn(f folder) int {
 	n := 0
 	for _, c := range m.chats {
-		if c.Unread > 0 && f.has(c) {
+		if c.New() && f.has(c) {
 			n++
 		}
 	}

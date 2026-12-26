@@ -41,6 +41,9 @@ type Settings struct {
 	LocalDrafts bool
 	// Language is a code from lang.All, empty for that of the system.
 	Language string
+	// RightToLeft is how Arabic, Persian and Hebrew are drawn, one of the
+	// RightToLeft values.
+	RightToLeft string
 }
 
 // How links are shown.
@@ -143,6 +146,7 @@ func (m *Model) settingsMenu() tea.Cmd {
 		}},
 		menuItem{label: tr("language"), value: languageLabel(now.Language), run: m.chooseLanguage},
 		menuItem{label: tr("color"), value: accentLabel(now.Accent), tint: cAccent, run: m.chooseAccent},
+		menuItem{label: tr("right-to-left text"), value: directionLabel(now.RightToLeft), run: m.chooseDirection},
 		menuItem{label: tr("all keys"), run: m.openHelp})
 
 	drafts := menuItem{label: tr("unsent texts"), value: tr("synced with your other devices"), run: func() tea.Cmd {
