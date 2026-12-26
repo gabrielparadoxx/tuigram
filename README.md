@@ -20,20 +20,32 @@ It's written in Go with [Bubble Tea](https://charm.land) and
 **tuigram is an unofficial app.** It uses the Telegram API and is part of the Telegram
 ecosystem, but Telegram doesn't make or check it.
 
-## Try it
+## Install
 
-You need Go 1.27.5 or newer. The demo has made-up chats and needs no account:
+On Fedora 45 or newer, from
+[COPR](https://copr.fedorainfracloud.org/coprs/gabrielparadoxx/tuigram/):
+
+    sudo dnf copr enable gabrielparadoxx/tuigram
+    sudo dnf install tuigram
+
+It's updated together with the rest of your system. For now there are only packages
+for Intel and AMD computers (x86_64).
+
+Anywhere else, build it yourself. You need Go 1.27.5 or newer:
 
     git clone https://github.com/gabrielparadoxx/tuigram.git
     cd tuigram
     go build -o tuigram .
-    ./tuigram -demo
+
+Then start it with `./tuigram` in this folder, wherever you read `tuigram` below.
+
+To look around first, `tuigram -demo` has made-up chats and needs no account.
 
 ## Log in
 
 1. Get your own `api_id` and `api_hash` at https://my.telegram.org, under
    "API development tools". It takes about two minutes, and only once.
-2. Run `./tuigram` and enter them.
+2. Run `tuigram` and enter them.
 3. Enter your phone number and the login code, or press only enter and scan a QR
    code with your phone.
 4. Enter your two-step verification password, if you have one.
@@ -42,7 +54,7 @@ Telegram watches accounts that use unofficial apps, to stop spam. Never use tuig
 for mass messages, and better not with a brand-new number. If your account gets
 banned although you did nothing wrong, write to recover@telegram.org.
 
-`./tuigram -logout` ends the session, and deletes it and the cached media. **It also
+`tuigram -logout` ends the session, and deletes it and the cached media. **It also
 deletes your secret chats,** which exist nowhere else on your side.
 
 ## Requirements
@@ -200,7 +212,7 @@ Change them in the app with `,`, or in `~/.config/tuigram/config.toml`:
 | `memory_mb` | How much of it is also kept in memory | `32` |
 
 By default, tuigram goes on in the background after you close it, to show
-notifications. `./tuigram -stop` stops it, and `background = "off"` turns this off.
+notifications. `tuigram -stop` stops it, and `background = "off"` turns this off.
 
 ### Changing keys
 

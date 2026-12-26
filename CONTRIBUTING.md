@@ -98,6 +98,11 @@ GitHub, so push that first:
     spectool -g -R packaging/tuigram.spec
     rpmbuild -bs packaging/tuigram.spec
 
+Upload the `.src.rpm` it makes to the
+[COPR project](https://copr.fedorainfracloud.org/coprs/gabrielparadoxx/tuigram/), under
+*Builds* > *New Build* > *Upload*. The builds need internet access, which is a setting
+of the project.
+
 Our packages have no `api_id` built in: everyone uses their own, so that nobody's
 abuse falls back on someone else. **Never commit or publish yours.** Whoever makes a
 package for themselves can build theirs in:
