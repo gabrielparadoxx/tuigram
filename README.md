@@ -36,7 +36,24 @@ On Fedora 45 or newer, from
 It's updated together with the rest of your system. For now there are only packages
 for Intel and AMD computers (x86_64).
 
-Anywhere else, build it yourself. You need Go 1.27.5 or newer:
+On any other Linux, take the `.tar.gz` from the
+[latest release](https://github.com/gabrielparadoxx/tuigram/releases/latest), and
+`SHA256SUMS` to check it with. On 64-bit ARM, write `arm64` instead of `amd64`:
+
+    curl -LO https://github.com/gabrielparadoxx/tuigram/releases/download/v0.1.0/tuigram-v0.1.0-linux-amd64.tar.gz
+    curl -LO https://github.com/gabrielparadoxx/tuigram/releases/download/v0.1.0/SHA256SUMS
+    sha256sum -c --ignore-missing SHA256SUMS
+
+It should say `tuigram-v0.1.0-linux-amd64.tar.gz: OK`. If it says `FAILED`, the
+download is damaged or was changed: delete it and download it again. If it is fine,
+install it:
+
+    tar xzf tuigram-v0.1.0-linux-amd64.tar.gz
+    install -Dm755 tuigram-v0.1.0-linux-amd64/tuigram ~/.local/bin/tuigram
+
+If `tuigram` isn't found afterwards, add `~/.local/bin` to your `PATH`.
+
+Or build it yourself. You need Go 1.27.5 or newer:
 
     git clone https://github.com/gabrielparadoxx/tuigram.git
     cd tuigram

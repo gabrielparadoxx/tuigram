@@ -82,8 +82,8 @@ News takes this way: gotd → `Client.handle` → `Backend.Events` → `Model.li
 
 ## Making a release
 
-1. Raise `Version` in `internal/telegram/client.go`, and the one in
-   `packaging/tuigram.spec`.
+1. Raise `Version` in `internal/telegram/client.go`, the one in
+   `packaging/tuigram.spec`, and those in the download commands in `README.md`.
 2. If the libraries changed, collect their licenses again:
 
        go run packaging/licenses.go > THIRD-PARTY-LICENSES
